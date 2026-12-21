@@ -1,0 +1,5 @@
+client/.godot/
+server/bans.txt
+server/server
+master/master
+*.import

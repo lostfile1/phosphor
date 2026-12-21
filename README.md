@@ -1,0 +1,250 @@
+# Phosphor (working title)
+
+Vector-style multiplayer arena shooter. Quake movement, and anything that moves
+fast leaves a glowing afterimage: speed makes you visible, standing still makes
+you fade. Firing also lights you up for a moment.
+
+What is in this build:
+
+- Go server and Godot client, up to 16 players
+- Quake-style movement: strafe-jumping, bunny hopping, jump pads, rocket jumps
+- Phosphor glow and trails
+- Three weapons, health, frags, kill feed
+- Pickups: rockets, railgun slugs and health
+- Key-based login: players show as nickname#12345678
+- A robot announcer with a built-in speech synthesiser
+- Sound effects synthesised in the style of an early-80s arcade sound chip
+- The Pizza Box: a very rare pickup that frags everyone else in the arena
+- Terminals players can breach to black out the map, reveal everyone, or lower gravity
+- Matches with a frag limit and timer, a winner screen, and a vote for the next map
+- Team deathmatch and capture the flag
+- Bots that fight (and play capture the flag)
+- Chat, a scoreboard, a settings menu with key bindings, and a server list
+- Ramps, teleporters and moving platforms
+- Admin tools: kick, ban, change map and more, from the server or from chat
+- An in-game map editor
+
+## Run it
+
+Needs Go 1.21 or newer and Godot 4.3 or newer.
+
+1. Server: in `server/`, run `go run .`
+2. Client: open `client/project.godot` in Godot and press Play, then Connect.
+
+To play alone, add bots: `go run . -bots 6`.
+
+Server options:
+
+    -port 27960            UDP port
+    -map maps/arena.map    map to start on
+    -maps a.map,b.map      maps to rotate through (default: every .map next to -map)
+    -mode ffa              ffa (free for all), tdm (team deathmatch) or ctf (capture the flag)
+    -fraglimit 20          frags to win (team total in tdm); 0 = none
+    -caplimit 5            flag captures to win in ctf
+    -timelimit 600         match length in seconds; 0 = none
+    -players 16            player slots
+    -bots 0                fill the server with bots up to this many players
+    -botskill 3            1 (easy) to 5 (hard)
+    -pizza 300             average seconds between Pizza Box appearances; 0 = never
+    -name "My server"      name in the server list
+    -master host:27950     master server to appear on
+    -admins fp1,fp2        key fingerprints allowed to use /commands in chat
+
+## Matches, modes and bots
+
+A match ends at the frag limit (or capture limit) or when the clock runs out.
+Everyone freezes, the winner and scores are shown, and players vote for the
+next map with the number keys. The map with the most votes loads after 12
+seconds; clients fetch it automatically.
+
+- Team deathmatch: red against blue, no friendly fire, team frags count.
+- Capture the flag: take the enemy flag from its base and carry it to your own
+  base while your own flag is home. A carrier is always fully lit. Fragged
+  carriers drop the flag; touch your own dropped flag to send it home, or it
+  returns by itself after 20 seconds. A map needs `flag red` and `flag blue`
+  lines; without them a ctf server plays team deathmatch. Both shipped maps
+  have flags; `crossfire` was built for it.
+- Bots fill the server up to `-bots` players and make room when people join.
+  They roam between pickups, chase and circle enemies, pick weapons by range,
+  and in capture the flag split into attackers, flag hunters and base guards.
+  They do not use terminals. Their brain is `server/bots.go`.
+
+## Server list
+
+`master/` is a tiny separate program that keeps the list. Run it on a machine
+with a public address (`go run . -port 27950` in `master/`), start game servers
+with `-master thathost:27950`, and enter the same address in the client's
+Server list screen (it is remembered). There is no public master server; you
+host your own.
+
+## Admin tools
+
+Type commands into the terminal the server is running in, or in game chat as
+`/command` if your key fingerprint is listed in `-admins`:
+
+    status                  players with id, frags, ping and key fingerprint
+    kick <id or name>       remove a player
+    ban <id or name>        remove a player and refuse their key from now on (saved in bans.txt)
+    unban <fingerprint>     and: bans
+    map <name>, next, maps  change map now
+    restart                 restart the match
+    mode <ffa|tdm|ctf>      switch game mode
+    bots <n>                change the bot fill
+    say <text>              message from the server
+
+Your own fingerprint is shown by `status`. The eight characters after the `#`
+in a name are its start; `-admins` accepts those, but the full fingerprint is
+safer.
+
+## Controls
+
+WASD move, mouse aim, left click fire, 1-4 or mouse wheel to switch weapons,
+Space jump (hold it to keep hopping), E breaches a terminal, T or Enter chats,
+Tab shows the scoreboard, Esc frees the mouse (and shows Disconnect and Settings).
+Movement, chat and scoreboard keys, mouse sensitivity, field of view and volumes
+are in Settings, in the menu or in game.
+
+## Weapons and pickups
+
+You spawn with the blaster only and lose the others when fragged.
+
+- Blaster: fast, weak, instant hit, never runs out
+- Rockets: splash damage and knockback; fire at your feet to rocket jump.
+  A pickup gives 10 (25 max) and comes back after 10 seconds.
+- Railgun: 80 damage, instant hit, slow. A pickup gives 5 slugs (15 max), back after 10 seconds.
+- Health: +25 up to 100, back after 15 seconds. Left alone if you are at full health.
+
+The numbers are in `server/combat.go` (`weapons` and `itemRules`).
+
+## The Pizza Box
+
+Very rarely a Pizza Box appears at a random spawn point, under a tall beacon
+line, and everyone is told. It waits 45 seconds, then vanishes.
+
+- Walk over it to take it. Every player gets a banner and the announcer says
+  who has it.
+- It takes 5 seconds to arm; the banner counts down. That is everyone else's
+  chance: frag the holder and they drop the box where they fell.
+- Once armed, fire (it is weapon 4) to open it. Every other player is fragged
+  at once, the screen flashes bright yellow, and the announcer says "it's
+  pizza time". The holder gets a frag for each player.
+
+How rare it is: the server's `-pizza` option is the average number of seconds
+between appearances (default 300, so about once every five minutes; 0 turns it
+off). Use `-pizza 5` to try it out. The arming and waiting times are at the
+bottom of `server/combat.go`.
+
+## Terminals
+
+Stand at a terminal and hold E for 4 seconds to breach it. The moment a breach
+starts, every player gets a flashing alert and the announcer says "warning,
+terminal breach", so there is time to frag the intruder. Letting go, walking
+off or dying cancels it. A finished breach runs the terminal's effect for 20
+seconds, then the terminal cools down for 40 and the announcer says "system
+restored":
+
+- blackout: the map's lines go dark for everyone except whoever breached it
+- reveal: everyone except whoever breached it is lit at full glow
+- lowgrav: low gravity for the whole arena
+
+Timings are at the bottom of `server/combat.go`.
+
+## Login
+
+The first time the client runs it makes a key file (`identity.key` in Godot's
+user data folder for Phosphor). The server checks that you hold that key each
+time you join, so nobody else can show up with your `#12345678` tag. Copy the
+file to keep the same identity on another computer; delete it to get a new one.
+Details are at the top of `server/auth.go`.
+
+## Announcer
+
+`client/announcer.gd` is a small formant speech synthesiser written for this
+game, in the spirit of early-80s computer speech. It is original code with no
+recorded samples, so there is nothing to license.
+
+    announcer.say("you have taken the lead")
+
+It says: "fight" on joining, "excellent" for two frags within three seconds,
+"impressive" for a railgun frag, lead changes, a player's five-frag spree, and
+new players by name. Known words use hand-written sounds (the `DICT` table);
+player names go through spelling rules. Pitch, speed and crunch are constants
+at the top of the file.
+
+## Sound effects
+
+`client/sfx.gd` builds every sound when the game starts from square waves and
+stepped noise at 4-bit volume, the way early arcade and Vectrex sound chips
+worked. There are no audio files. Each sound is one line in `build_all()`, for
+example the blaster is a square wave sliding from 1500 Hz to 320 Hz in 0.11 s:
+
+    s["blaster"] = to_stream(voice(0.11, 1500, 320, 0.5, 0.0))
+
+Your own sounds play at full volume; other players' shots, explosions and
+deaths come from where they happen. A two-tone siren loops while a terminal is
+being breached.
+
+## Map editor
+
+Press "Map editor" in the menu.
+
+- 1-9 and 0 pick a tool: block, jump pad, spawn, health, rockets, railgun, delete,
+  terminal, ramp, teleporter. Q and E step through all tools, which reaches the
+  last two: moving platform and flag.
+- Ramps take two clicks like blocks and rise the way you are facing on the second
+  click. Teleporters take two clicks: where players step in, then where they come
+  out. Platforms take two clicks for their footprint; the wheel sets how far they
+  travel, Shift+wheel how long a trip takes, and R the direction. The wheel picks
+  a terminal's effect and a flag's team.
+- Aim at a surface and click. Blocks take two clicks (opposite corners); the
+  wheel sets height. Pads throw players the way you are looking; the wheel sets
+  power, Shift+wheel sets distance, and a dotted arc shows the flight.
+- WASD fly, Space up, C down, Shift fast. Z undo. Tab walks around the map with
+  real game movement to try jumps.
+- Esc opens save / load. Saving shows the full file path; host the map with
+  `go run . -map "that path"`.
+
+Maps are plain text, and the server sends the map to each player on join, so
+players never install maps:
+
+    box   minx miny minz  sizex sizey sizez            solid block
+    pad   minx miny minz  sizex sizey sizez  vx vy vz  jump pad and its launch velocity
+    spawn x y z                                         spawn point
+    item  kind x y z                                    health, rockets or railgun (64 max)
+    terminal x y z effect                               reveal, blackout or lowgrav (8 max)
+    ramp  minx miny minz  sizex sizey sizez  dir        slope filling the box, rising towards +x, -x, +z or -z
+    tele  minx miny minz  sizex sizey sizez  x y z      teleporter pad and where it sends you
+    mover minx miny minz  sizex sizey sizez  dx dy dz  seconds   platform gliding by dx dy dz and back (16 max)
+    flag  red|blue x y z                                flag base for capture the flag
+
+Keep walls and floors at least 1 unit thick.
+
+## Code layout
+
+- `server/sim.go` and `client/sim.gd` are the same movement and map code in two
+  languages. The client predicts its own movement with it and the server has
+  the final say. Any change to one must be made to the other, then checked:
+
+      cd server && PARITY_OUT=/tmp/parity.txt go test -run WriteParity .
+      cd client && PARITY_OUT=/tmp/parity.txt godot --headless -s tools/parity_check.gd
+
+  That replays 20,000 recorded ticks of the Go code in Godot and reports any
+  difference.
+- `server/combat.go`: weapons, rockets, damage, pickups, terminals, the Pizza
+  Box. Cooldowns must match the `WEAPONS` table in `client/main.gd`. Hits are
+  judged against where the shooter saw the target (lag compensation).
+- `server/match.go`: matches, teams, capture the flag, map rotation and vote.
+  `server/bots.go`: bots. `server/admin.go`: chat, commands, bans.
+  `server/auth.go`: login. `server/main.go`: networking (UDP, 60 ticks a
+  second, protocol described at the top).
+- `master/main.go`: the server list.
+- `client/main.gd` is the game: networking, trails, effects, HUD.
+  `client/lines.gd` draws every line: a shader turns each one into a glowing
+  beam of constant screen width. `client/map_draw.gd` draws maps, pickups,
+  terminals and flags, `client/editor.gd` is the editor, `client/announcer.gd`
+  the voice, `client/sfx.gd` the sound effects, `client/settings.gd` and
+  `client/panels.gd` the settings and server list.
+- `go test ./...` in `server/` and `master/` covers movement (including ramps,
+  teleporters and platforms), login, client prediction, combat, pickups,
+  terminals, the Pizza Box, matches, teams and flags, bots, chat and admin
+  commands, and the server list.

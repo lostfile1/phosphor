@@ -1,0 +1,69 @@
+# Crossfire: two bases with ramps, a lift to a catwalk, teleporters between the back corners.
+name Crossfire
+
+box -36 -1 -20  72 1 40
+box -37 0 -21   74 8 1
+box -37 0 20    74 8 1
+box -37 0 -20   1 8 40
+box 36 0 -20    1 8 40
+
+# red base (west) and blue base (east): a raised deck reached by a ramp
+box -36 0 -6    6 2 12
+ramp -30 0 -3   5 2 6  -x
+box 30 0 -6     6 2 12
+ramp 25 0 -3    5 2 6  +x
+flag red -33 2 0
+flag blue 33 2 0
+
+# the middle wall with a gap, and a pad to hop it
+box -1 0 -14    2 4 9
+box -1 0 5      2 4 9
+pad -1 0 -1     2 0.3 2   0 13 0
+
+# cover
+box -18 0 -12   2 3 2
+box 16 0 10     2 3 2
+box -18 0 8     6 1.2 1
+box 12 0 -9     6 1.2 1
+box -12 0 -2    1 1.2 4
+box 11 0 -2     1 1.2 4
+
+# a lift up to the catwalk along the north wall
+mover -3 0 16   6 0.5 4   0 4 0   5
+box -22 4 16    19 0.5 4
+box 3 4 16      19 0.5 4
+ramp -27 0 16   5 4.5 4  +x
+ramp 22 0 16    5 4.5 4  -x
+
+# a ferry along the south wall
+mover -8 1.5 -19  4 0.5 3   12 0 0   6
+box -12 0 -19   4 2 3
+box 8 0 -19     4 2 3
+ramp -16 0 -19  4 2 3  +x
+ramp 12 0 -19   4 2 3  -x
+
+# teleporters between the back corners
+tele -35.5 0 -19.5  2 0.3 2   31 0 13
+tele 33.5 0 17.5    2 0.3 2   -31 0 -13
+
+item railgun 0 0.5 18
+item rockets -12 4.5 18
+item rockets 12 4.5 18
+item rockets 6 0 -9
+item rockets -6 0 9
+item health -24 0 0
+item health 24 0 0
+item health 5 0 12
+item health -10 2 -17.5
+item health 10 2 -17.5
+terminal 0 2 -17.5 blackout
+terminal -8 0 14 reveal
+
+spawn -28 0 -14
+spawn -28 0 12
+spawn -22 0 0
+spawn 28 0 -12
+spawn 28 0 14
+spawn 22 0 0
+spawn -8 0 -6
+spawn 8 0 6

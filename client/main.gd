@@ -1,0 +1,1719 @@
+extends Node3D
+## Phosphor client: networking, prediction, vector rendering, trails and HUD.
+## Run with "-- --bot" to make this client run around by itself (handy for
+## watching another player's trail when testing alone).
+
+# Scripts load each other directly (no class_name), so the game runs even if
+# Godot has never scanned the project.
+const Sim = preload("res://sim.gd")
+const Lines = preload("res://lines.gd")
+const MapDraw = preload("res://map_draw.gd")
+const Announcer = preload("res://announcer.gd")
+const Sfx = preload("res://sfx.gd")
+const Settings = preload("res://settings.gd")
+const Panels = preload("res://panels.gd")
+const MapEditor = preload("res://editor.gd")
+
+const PROTO := 6
+const DEFAULT_PORT := 27960
+const EYE := 0.7
+const INTERP_TICKS := 5.0
+
+const TRAIL_LIFE := 3.0        # seconds an afterimage takes to fade
+const TRAIL_MIN_SPEED := 4.0   # below this you leave no trail
+const TRAIL_SPACING := 0.4
+const GLOW_FULL_SPEED := 13.0  # speed at which a player is fully lit
+const GLOW_DECAY := 1.3        # how fast a player dims after slowing down
+const DIM := 0.10              # brightness when standing still
+
+# name, ticks between shots, colour, seconds the beam stays on screen.
+# Cooldowns must match the weapons table in server/combat.go.
+const WEAPONS := [
+	["BLASTER", 6, Color(1.0, 0.85, 0.3), 0.10],
+	["ROCKETS", 48, Color(1.0, 0.45, 0.15), 0.0],
+	["RAILGUN", 90, Color(0.4, 1.0, 0.55), 0.9],
+	["PIZZA BOX", 30, Color(1.0, 0.85, 0.1), 0.0],
+]
+const W_ROCKET := 1
+const W_RAIL := 2
+const W_PIZZA := 3
+const KEY_FILE := "user://identity.key"
+const DENY_REASONS := ["", "Server runs a different version of the game", "Server could not read your key", "Server refused your key signature", "You are banned from this server", "You were kicked from the server"]
+
+
+enum { MENU, JOINING, LOADING, PLAYING }
+
+var mode := MENU
+var udp := PacketPeerUDP.new()
+var bot := false
+var my_id := -1
+var chunk_count := 0
+var next_chunk := 0
+var map_bytes := PackedByteArray()
+var map_name := ""
+var resend := 0.0
+var last_heard := 0.0
+var last_snap_tick := 0
+
+var world := Sim.empty_world()  # the map: see Sim.parse_map
+var map_serial := -1            # which map we have loaded; the server bumps it on every map change
+var loading_serial := -1
+var base_tick := 0              # server tick of the last snapshot, and the input it had seen by then:
+var base_ack := 0               # together they say which tick each of our later inputs will run on
+
+var match_mode := 0             # 0 free for all, 1 team deathmatch, 2 capture the flag
+var match_phase := 0            # 0 playing, 1 intermission
+var match_left := 0             # seconds
+var frag_limit := 0
+var cap_limit := 0
+var team_score := [0, 0]
+var match_winner := 255
+var ballot: Array = []          # map vote: [name, votes]
+var minute_called := false
+var roster := {}                # id -> [team, frags, deaths, ping]
+var flag_state: Array = [[0, 0, Vector3.ZERO], [0, 0, Vector3.ZERO]]  # per team: state, carrier, position
+var flag_nodes: Array[MeshInstance3D] = []
+var chat_log: Array = []        # [text, time]
+var chatting := false
+var chat_edit: LineEdit
+var hud_chat: Label
+var hud_over: Label
+var score_panel: PanelContainer
+var score_grid: GridContainer
+var score_title: Label
+var scores_at := -10.0
+var overlay: CenterContainer
+var settings_panel: Control
+var browser: Control
+var settings_btn: Button
+var state := PackedFloat64Array([0, 0, 0, 0, 0, 0, 0])
+var prev_pos := Vector3.ZERO
+var have_state := false
+var yaw := 0.0
+var pitch := 0.0
+var seq := 0
+var pending: Array = []        # unacknowledged inputs: [seq, yaw, pitch, buttons]
+var my_glow := 0.0
+var my_trail: Trail
+
+var weapon := 0
+var ammo := [0, 0, 0, 0]       # by weapon, from the server; the blaster needs none, the pizza box is 0 or 1
+var pizza_state := 0           # 0 none, 1 lying in the arena, 2 held
+var pizza_who := 0
+var pizza_arm := 0             # seconds until the holder can open it
+var pizza_node: MeshInstance3D
+var pizza_flash := 0.0
+var pizza_note_time := -10.0
+var hud_pizza: ColorRect
+var items: Array = []          # [kind, position]
+var item_nodes: Array[MeshInstance3D] = []
+var crypto := Crypto.new()
+var key: CryptoKey             # this player's identity (see server/auth.go)
+var auth_packet := PackedByteArray()
+var announcer := Announcer.new()
+var sfx := Sfx.new()
+var shown_weapon := 0
+var health_gained := false
+var known_ids := {}
+var roster_seen := false
+var streaks := {}
+var last_frag_time := -10.0
+var i_lead := false
+var editor: Node
+var cool := 0                  # ticks until the next shot is allowed
+var health := 100
+var frags := {}
+var rockets := {}              # id -> [position, velocity, time received]
+var beams: Array = []          # [from, to, colour, start time, life]
+var booms: Array = []          # bursts: [position, start time, colour]
+var sparks: Array = []         # beam impacts: [position, start time, colour]
+var terminals: Array = []      # [position, effect]
+var term_nodes: Array[MeshInstance3D] = []
+var term_states: Array = []    # [state, who, progress] per terminal, from the server
+var low_grav := false
+var recoil := 0.0
+var flash := 0.0
+var feed: Array = []           # kill feed: [text, time]
+var last_event := 0
+var hit_time := -10.0
+var death_msg := ""
+var death_time := -10.0
+
+var players := {}              # other players by id
+var names := {}
+var server_tick := 0.0
+var bot_ticks := 0
+var shot_path := ""
+var shot_tick := 250
+var bot_use := false
+var bot_walk := false
+var bot_worst := 0.0
+var bot_fix := 0.0
+
+var cam: Camera3D
+var map_root: Node3D
+var fx_mesh := ArrayMesh.new()
+var fxl: Lines
+var player_mesh: ArrayMesh
+var stars: MeshInstance3D
+var guns: Array[MeshInstance3D] = []
+
+var menu: Control
+var name_edit: LineEdit
+var addr_edit: LineEdit
+var menu_msg: Label
+var hud: Control
+var hud_speed: Label
+var hud_glow: Label
+var hud_info: Label
+var hud_roster: Label
+var leave_btn: Button
+var cross: Label
+var hud_status: Label
+var hud_feed: Label
+var hud_center: Label
+var hud_alert: Label
+var hud_prompt: Label
+var hud_flash: ColorRect
+
+
+## One player's afterimage. Lines are only added at the head and dropped at the
+## tail; the fading itself happens in the line shader.
+class Trail:
+	var lines := Lines.new()
+	var times: Array[float] = []   # when each point was laid down
+	var counts: Array[int] = []    # how many lines came with each point
+	var last := Vector3.ZERO
+	var mesh := ArrayMesh.new()
+	var node := MeshInstance3D.new()
+	var mat: ShaderMaterial
+
+
+func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--bot":
+			bot = true
+		elif arg.begins_with("--ui-test="):
+			_ui_test.call_deferred(arg.substr(10))
+		elif arg.begins_with("--editor-test="):
+			_open_editor.call_deferred()
+			(func() -> void: editor.self_test(arg.substr(14))).call_deferred()
+		elif arg == "--walk":  # bot that runs along the ground in circles without jumping
+			bot = true
+			bot_walk = true
+		elif arg == "--use":  # bot that stands still holding the use key
+			bot = true
+			bot_use = true
+		elif arg.begins_with("--shot-tick="):
+			shot_tick = arg.substr(12).to_int()
+		elif arg.begins_with("--shot="):  # bot that saves a screenshot after 5 seconds
+			bot = true
+			shot_path = arg.substr(7)
+	Settings.load_file()
+	_load_key()
+	add_child(announcer)
+	add_child(sfx)
+	_build_world()
+	_build_ui()
+	_show_menu("")
+	if bot:
+		name_edit.text = "bot"
+		_connect_pressed()
+
+
+# ---------------------------------------------------------------- scene setup
+
+func _load_key() -> void:
+	key = CryptoKey.new()
+	if not FileAccess.file_exists(KEY_FILE) or key.load(KEY_FILE) != OK:
+		key = crypto.generate_rsa(2048)
+		key.save(KEY_FILE)
+
+
+func _build_world() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color.BLACK
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+	env.glow_enabled = true
+	env.glow_intensity = 0.9
+	env.glow_bloom = 0.15
+	env.glow_hdr_threshold = 0.85
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+
+	cam = Camera3D.new()
+	cam.fov = 100.0
+	cam.near = 0.08
+	cam.far = 400.0
+	add_child(cam)
+
+	var fx := MeshInstance3D.new()
+	fx.mesh = fx_mesh
+	fx.material_override = Lines.material(4.5)
+	fx.custom_aabb = AABB(Vector3(-2000, -2000, -2000), Vector3(4000, 4000, 4000))
+	add_child(fx)
+	my_trail = _trail_new(Color(0.5, 1.0, 1.0), 0.35)
+
+	# a sky of faint dots, so there is something to steer by in mid-air
+	var sl := Lines.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for i in 260:
+		var d := Vector3(rng.randfn(), absf(rng.randfn()) * 0.9 + 0.05, rng.randfn()).normalized() * 340.0
+		var g := rng.randf_range(0.15, 0.6)
+		sl.add(d, d + Vector3(0, 1.4, 0), Color(g * 0.7, g * 0.85, g))
+	stars = Lines.node(sl, Lines.material(2.4))
+	stars.custom_aabb = AABB(Vector3(-400, -400, -400), Vector3(800, 800, 800))
+	add_child(stars)
+
+	# the weapon in your hand, drawn over everything
+	for w in WEAPONS.size():
+		var gl := Lines.new()
+		var white := Color.WHITE
+		if w == 0:
+			MapDraw.box_edges(gl, Vector3(-0.035, -0.04, -0.42), Vector3(0.035, 0.04, 0.05), white)
+			MapDraw.box_edges(gl, Vector3(-0.025, -0.14, -0.05), Vector3(0.025, -0.04, 0.03), white)
+		elif w == 1:
+			MapDraw.box_edges(gl, Vector3(-0.07, -0.07, -0.5), Vector3(0.07, 0.07, 0.1), white)
+			MapDraw.box_edges(gl, Vector3(-0.09, -0.09, -0.56), Vector3(0.09, 0.09, -0.5), white)
+		elif w == 3:  # the box, held flat out in front
+			MapDraw.box_edges(gl, Vector3(-0.2, -0.02, -0.5), Vector3(0.2, 0.02, -0.1), white)
+			gl.add(Vector3(-0.2, 0.02, -0.5), Vector3(0.2, 0.02, -0.1), white)
+			gl.add(Vector3(0.2, 0.02, -0.5), Vector3(-0.2, 0.02, -0.1), white)
+		else:
+			MapDraw.box_edges(gl, Vector3(-0.025, -0.03, -0.8), Vector3(0.025, 0.03, 0.1), white)
+			gl.add(Vector3(-0.05, 0.05, -0.75), Vector3(-0.05, 0.05, -0.1), white)
+			gl.add(Vector3(0.05, 0.05, -0.75), Vector3(0.05, 0.05, -0.1), white)
+		var gun := Lines.node(gl, Lines.material(3.0, WEAPONS[w][2], true))
+		gun.visible = false
+		cam.add_child(gun)
+		guns.append(gun)
+
+	for t in 2:
+		var fn := MapDraw.flag_node(t)
+		fn.visible = false
+		add_child(fn)
+		flag_nodes.append(fn)
+	pizza_node = MapDraw.pizza_node()
+	pizza_node.visible = false
+	add_child(pizza_node)
+
+	map_root = Node3D.new()
+	add_child(map_root)
+	player_mesh = _make_player_mesh()
+
+
+func _make_player_mesh() -> ArrayMesh:
+	var l := Lines.new()
+	var w := Color.WHITE
+	var ring := [Vector3(0.4, 0.2, 0), Vector3(0, 0.2, 0.4), Vector3(-0.4, 0.2, 0), Vector3(0, 0.2, -0.4)]
+	var head := [Vector3(0.17, 0.72, 0), Vector3(0, 0.72, 0.17), Vector3(-0.17, 0.72, 0), Vector3(0, 0.72, -0.17)]
+	for i in 4:
+		for pair: Array in [
+			[Vector3(0, -0.9, 0), ring[i]], [ring[i], ring[(i + 1) % 4]], [ring[i], Vector3(0, 0.55, 0)],
+			[head[i], head[(i + 1) % 4]], [head[i], Vector3(0, 0.9, 0)], [head[i], Vector3(0, 0.55, 0)],
+		]:
+			l.add(pair[0], pair[1], w)
+	l.add(Vector3(0, 0.72, -0.17), Vector3(0, 0.72, -0.6), w)  # a short line showing which way they face
+	return l.to_mesh()
+
+
+func _label(parent: Control, size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	parent.add_child(l)
+	return l
+
+
+func _build_ui() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var cyan := Color(0.45, 1.0, 1.0)
+
+	hud = Control.new()
+	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(hud)
+	cross = _label(hud, 22, cyan)
+	cross.text = "+"
+	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	hud_speed = _label(hud, 26, cyan)
+	hud_speed.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 24)
+	hud_speed.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud_glow = _label(hud, 20, Color(1.0, 0.8, 0.3))
+	hud_glow.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 24)
+	hud_glow.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud_glow.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_info = _label(hud, 16, cyan)
+	hud_info.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 16)
+	hud_roster = _label(hud, 16, cyan)
+	hud_roster.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
+	hud_roster.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	hud_roster.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_status = _label(hud, 26, cyan)
+	hud_status.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 24)
+	hud_status.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud_status.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	hud_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_feed = _label(hud, 16, Color(1.0, 0.8, 0.3))
+	hud_feed.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
+	hud_feed.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_feed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_center = _label(hud, 34, Color(1.0, 0.4, 0.3))
+	hud_center.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
+	hud_center.position.y -= 110
+	hud_center.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_center.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_alert = _label(hud, 28, Color(1.0, 0.25, 0.2))
+	hud_alert.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE)
+	hud_alert.position.y = 120
+	hud_alert.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_alert.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_prompt = _label(hud, 20, Color(1.0, 0.5, 1.0))
+	hud_prompt.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
+	hud_prompt.position.y += 70
+	hud_prompt.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_pizza = ColorRect.new()
+	hud_pizza.color = Color(1.0, 0.9, 0.15, 0)
+	hud_pizza.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_pizza.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(hud_pizza)
+	hud_flash = ColorRect.new()
+	hud_flash.color = Color(1, 0.1, 0.05, 0)
+	hud_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(hud_flash)
+	leave_btn = Button.new()
+	leave_btn.text = "Disconnect"
+	leave_btn.position = Vector2(16, 84)
+	leave_btn.pressed.connect(func() -> void: _disconnect(""))
+	hud.add_child(leave_btn)
+	settings_btn = Button.new()
+	settings_btn.text = "Settings"
+	settings_btn.position = Vector2(120, 84)
+	settings_btn.pressed.connect(_open_settings)
+	hud.add_child(settings_btn)
+
+	hud_chat = _label(hud, 16, Color(0.8, 1.0, 0.8))
+	hud_chat.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 24)
+	hud_chat.position.y -= 80
+	hud_chat.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	chat_edit = LineEdit.new()
+	chat_edit.placeholder_text = "say something, then Enter"
+	chat_edit.max_length = 120
+	chat_edit.custom_minimum_size = Vector2(460, 0)
+	chat_edit.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 24)
+	chat_edit.position.y -= 44
+	chat_edit.visible = false
+	chat_edit.text_submitted.connect(_chat_send)
+	hud.add_child(chat_edit)
+	hud_over = _label(hud, 24, Color(1.0, 0.85, 0.3))
+	hud_over.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE)
+	hud_over.position.y = 60
+	hud_over.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_over.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	var score_center := CenterContainer.new()
+	score_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	score_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(score_center)
+	score_panel = PanelContainer.new()
+	score_panel.visible = false
+	score_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	score_center.add_child(score_panel)
+	var sm := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		sm.add_theme_constant_override("margin_" + side, 16)
+	score_panel.add_child(sm)
+	var sv := VBoxContainer.new()
+	sm.add_child(sv)
+	score_title = _label(sv, 22, cyan)
+	score_grid = GridContainer.new()
+	score_grid.columns = 4
+	score_grid.add_theme_constant_override("h_separation", 28)
+	sv.add_child(score_grid)
+
+	menu = CenterContainer.new()
+	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(menu)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(380, 0)
+	box.add_theme_constant_override("separation", 12)
+	menu.add_child(box)
+	var title := _label(box, 56, cyan)
+	title.text = "PHOSPHOR"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_edit = LineEdit.new()
+	name_edit.placeholder_text = "Nickname"
+	name_edit.text = Settings.nick
+	name_edit.max_length = 16
+	box.add_child(name_edit)
+	addr_edit = LineEdit.new()
+	addr_edit.placeholder_text = "Server address"
+	addr_edit.text = Settings.address
+	addr_edit.text_submitted.connect(func(_t: String) -> void: _connect_pressed())
+	box.add_child(addr_edit)
+	var go := Button.new()
+	go.text = "Connect"
+	go.pressed.connect(_connect_pressed)
+	box.add_child(go)
+	var servers := Button.new()
+	servers.text = "Server list"
+	servers.pressed.connect(_open_browser)
+	box.add_child(servers)
+	var prefs := Button.new()
+	prefs.text = "Settings"
+	prefs.pressed.connect(_open_settings)
+	box.add_child(prefs)
+	overlay = CenterContainer.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(overlay)
+	var edit := Button.new()
+	edit.text = "Map editor"
+	edit.pressed.connect(_open_editor)
+	box.add_child(edit)
+	menu_msg = _label(box, 16, Color(1.0, 0.6, 0.3))
+	menu_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var help := _label(box, 14, Color(0.4, 0.7, 0.7))
+	help.text = "Move with WASD, Space jumps (hold to keep hopping)\nMouse aim, click to fire  -  1-4 or wheel: weapons\nT chat  -  Tab scores  -  keys can be changed in Settings\nPick up rockets, railgun slugs and health around the map\nHold E at a terminal to breach it\nIf the Pizza Box appears, get it before someone else does\nEsc frees the mouse\nMove fast and you glow. Stand still and you fade."
+	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+
+func _show_menu(msg: String) -> void:
+	mode = MENU
+	menu.visible = true
+	hud.visible = false
+	menu_msg.text = msg
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+# ---------------------------------------------------------------- connection
+
+func _open_settings() -> void:
+	if settings_panel != null:
+		return
+	settings_panel = Panels.SettingsPanel.new()
+	settings_panel.closed.connect(func() -> void:
+		settings_panel.queue_free()
+		settings_panel = null
+		menu.visible = mode == MENU)
+	menu.visible = false
+	overlay.add_child(settings_panel)
+
+
+func _open_browser() -> void:
+	if browser != null:
+		return
+	var sb := Panels.ServerBrowser.new()
+	browser = sb
+	var close := func() -> void:
+		browser.queue_free()
+		browser = null
+		menu.visible = mode == MENU
+	sb.closed.connect(close)
+	sb.chosen.connect(func(address: String) -> void:
+		close.call()
+		addr_edit.text = address
+		_connect_pressed())
+	menu.visible = false
+	overlay.add_child(sb)
+	sb.refresh()
+
+
+## Test hook: pictures of the settings panel and the server browser.
+func _ui_test(dir: String) -> void:
+	_open_settings()
+	for k in 20:
+		await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png(dir + "/settings.png")
+	settings_panel.closed.emit()
+	_open_browser()
+	await get_tree().create_timer(1.5).timeout
+	var sb: Panels.ServerBrowser = browser
+	print("ui: server list has ", sb.addresses, " | ", sb.status.text)
+	get_viewport().get_texture().get_image().save_png(dir + "/browser.png")
+	Settings.sens = 1.7
+	Settings.keys["jump"] = KEY_F
+	Settings.save_file()
+	Settings.sens = 1.0
+	Settings.keys["jump"] = KEY_SPACE
+	Settings.load_file()
+	print("ui: settings saved and reloaded: sens ", Settings.sens, " jump key ", Settings.key_name("jump"))
+	Settings.sens = 1.0
+	Settings.keys["jump"] = KEY_SPACE
+	Settings.save_file()
+	get_tree().quit()
+
+
+func _open_editor() -> void:
+	menu.visible = false
+	editor = MapEditor.new()
+	editor.closed.connect(_close_editor)
+	add_child(editor)
+
+
+func _close_editor() -> void:
+	editor.queue_free()
+	editor = null
+	cam.make_current()
+	_show_menu("")
+
+
+func _now() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+func _connect_pressed() -> void:
+	var addr := addr_edit.text.strip_edges()
+	var host := addr
+	var port := DEFAULT_PORT
+	var colon := addr.rfind(":")
+	if colon > 0:
+		host = addr.substr(0, colon)
+		port = addr.substr(colon + 1).to_int()
+	if not host.is_valid_ip_address():
+		host = IP.resolve_hostname(host, IP.TYPE_IPV4)
+	if host == "" or port <= 0:
+		menu_msg.text = "Could not find that server address"
+		return
+	udp.close()
+	udp = PacketPeerUDP.new()
+	if udp.connect_to_host(host, port) != OK:
+		menu_msg.text = "Could not open a connection"
+		return
+	Settings.nick = name_edit.text.strip_edges()
+	Settings.address = addr
+	Settings.save_file()
+	mode = JOINING
+	auth_packet = PackedByteArray()
+	menu_msg.text = "Connecting..."
+	last_heard = _now()
+	resend = 0.0
+	_reset_game()
+
+
+func _reset_game() -> void:
+	sfx.stop_all()
+	for id: int in players.keys():
+		_remove_player(id)
+	names.clear()
+	pending.clear()
+	_trail_clear(my_trail)
+	low_grav = false
+	sparks.clear()
+	flash = 0.0
+	for g in guns:
+		g.visible = false
+	_clear_map()
+	map_serial = -1
+	roster.clear()
+	chat_log.clear()
+	match_phase = 0
+	ballot.clear()
+	_chat_close()
+	ammo = [0, 0, 0, 0]
+	pizza_state = 0
+	pizza_flash = 0.0
+	pizza_node.visible = false
+	weapon = 0
+	known_ids.clear()
+	roster_seen = false
+	streaks.clear()
+	i_lead = false
+	rockets.clear()
+	beams.clear()
+	booms.clear()
+	feed.clear()
+	frags.clear()
+	last_event = 0
+	cool = 0
+	health = 100
+	death_time = -10.0
+	seq = 0
+	last_snap_tick = 0
+	have_state = false
+	my_glow = 0.0
+	next_chunk = 0
+	map_bytes = PackedByteArray()
+
+
+## Removes everything that belongs to the loaded map.
+func _clear_map() -> void:
+	for c in map_root.get_children():
+		c.queue_free()
+	for n in item_nodes:
+		n.queue_free()
+	item_nodes.clear()
+	items.clear()
+	for n in term_nodes:
+		n.queue_free()
+	term_nodes.clear()
+	terminals.clear()
+	term_states.clear()
+	for fn in flag_nodes:
+		fn.visible = false
+	world = Sim.empty_world()
+	rockets.clear()
+	beams.clear()
+	booms.clear()
+	sparks.clear()
+	_trail_clear(my_trail)
+	for id: int in players:
+		var tr: Trail = players[id]["trail"]
+		_trail_clear(tr)
+		players[id]["snaps"].clear()
+
+
+## The server changed maps: fetch the new one, keeping our place in the game.
+func _reload_map() -> void:
+	_clear_map()
+	pending.clear()
+	have_state = false
+	auth_packet = PackedByteArray()
+	mode = JOINING  # a repeated hello makes the server send its welcome (and map size) again
+	resend = 0.0
+	hud_over.text = "LOADING THE NEXT MAP"
+
+
+func _disconnect(msg: String) -> void:
+	if mode != MENU:
+		udp.put_packet(PackedByteArray([4]))
+	udp.close()
+	_reset_game()
+	_show_menu(msg)
+	if bot:
+		get_tree().quit()
+
+
+func _send_hello() -> void:
+	var b := StreamPeerBuffer.new()
+	var n := name_edit.text.strip_edges().to_ascii_buffer()
+	b.put_u8(1)
+	b.put_u8(PROTO)
+	b.put_u8(n.size())
+	b.put_data(n)
+	var pub := key.save_to_string(true).to_ascii_buffer()
+	b.put_u16(pub.size())
+	b.put_data(pub)
+	udp.put_packet(b.data_array)
+
+
+func _request_chunk() -> void:
+	var b := StreamPeerBuffer.new()
+	b.put_u8(2)
+	b.put_u16(next_chunk)
+	udp.put_packet(b.data_array)
+
+
+func _poll() -> void:
+	while udp.get_available_packet_count() > 0:
+		var p := udp.get_packet()
+		if p.size() == 0:
+			continue
+		last_heard = _now()
+		var b := StreamPeerBuffer.new()
+		b.data_array = p
+		match b.get_u8():
+			1:
+				if mode == JOINING and p.size() >= 9:
+					my_id = b.get_u8()
+					chunk_count = b.get_u16()
+					b.get_u32()
+					loading_serial = b.get_u8()
+					next_chunk = 0
+					map_bytes = PackedByteArray()
+					mode = LOADING
+					menu_msg.text = "Loading map..."
+					_request_chunk()
+			2:
+				if mode == LOADING and p.size() >= 3 and b.get_u16() == next_chunk:
+					map_bytes.append_array(p.slice(3))
+					next_chunk += 1
+					if next_chunk >= chunk_count:
+						_start_playing()
+					else:
+						_request_chunk()
+			3:
+				if mode == PLAYING:
+					_on_snapshot(b, p.size())
+			4:
+				names.clear()
+				roster.clear()
+				for i in b.get_u8():
+					var id := b.get_u8()
+					var team := b.get_u8()
+					var fr := b.get_16()
+					var deaths := b.get_u16()
+					var ping := b.get_u16()
+					var n := b.get_u8()
+					names[id] = b.get_utf8_string(n)
+					roster[id] = [team, fr, deaths, ping]
+					if players.has(id):
+						_recolor(id)
+					if roster_seen and id != my_id and not known_ids.has(id):
+						announcer.say(_nick(id) + " has entered the arena")
+				known_ids = names.duplicate()
+				roster_seen = mode == PLAYING or roster_seen
+			6:
+				if mode == JOINING and p.size() >= 33:
+					# prove we hold the private key by signing the server's challenge
+					var hc := HashingContext.new()
+					hc.start(HashingContext.HASH_SHA256)
+					hc.update(p.slice(1, 33))
+					var sig := crypto.sign(HashingContext.HASH_SHA256, hc.finish(), key)
+					var ab := StreamPeerBuffer.new()
+					ab.put_u8(5)
+					ab.put_u16(sig.size())
+					ab.put_data(sig)
+					auth_packet = ab.data_array
+					udp.put_packet(auth_packet)
+			7:
+				var why: int = p[1] if p.size() > 1 else 0
+				_disconnect(DENY_REASONS[why] if why < DENY_REASONS.size() else "Server refused the login")
+				return
+			5:
+				_disconnect("Server is full")
+				return
+			8:
+				if p.size() >= 14:
+					_on_match(b)
+
+
+func _start_playing() -> void:
+	var m := Sim.parse_map(map_bytes.get_string_from_utf8())
+	world = m
+	map_serial = loading_serial
+	hud_over.text = ""
+	map_name = m["name"]
+	items = m["items"]
+	MapDraw.build(map_root, world)
+	for t in 2:
+		if m["flags"][t] != null:
+			flag_nodes[t].position = m["flags"][t]
+	for it: Array in items:
+		var node := MapDraw.item_node(it[0])
+		node.position = it[1] + Vector3(0, 0.7, 0)
+		add_child(node)
+		item_nodes.append(node)
+	terminals = m["terminals"]
+	for t: Array in terminals:
+		var tn := MapDraw.terminal_node()
+		tn.position = t[0]
+		add_child(tn)
+		term_nodes.append(tn)
+		term_states.append([0, 0, 0])
+	announcer.say("fight")
+	if bot:
+		print("loaded map ", map_name)
+	mode = PLAYING
+	menu.visible = false
+	hud.visible = true
+	if not bot:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+# ---------------------------------------------------------------- snapshots
+
+func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
+	var tick := b.get_u32()
+	var ack := b.get_u32()
+	if size < 58:
+		return
+	if b.get_u8() != map_serial:
+		_reload_map()
+		return
+	if tick <= last_snap_tick:
+		return
+	for w: int in [W_ROCKET, W_RAIL]:
+		var have := b.get_u8()
+		if have > ammo[w]:
+			sfx.play("ammo")
+		if have > 0 and ammo[w] == 0:
+			weapon = w  # just picked it up: switch to it
+		ammo[w] = have
+	if weapon != 0 and ammo[weapon] == 0:
+		weapon = 0  # ran dry: back to the blaster
+	var mask_len := b.get_u8()
+	for i in mask_len:
+		var bits := b.get_u8()
+		for k in 8:
+			if i * 8 + k < item_nodes.size():
+				item_nodes[i * 8 + k].visible = bits & (1 << k) != 0
+	var nt := b.get_u8()
+	for i in nt:
+		var st := b.get_u8()
+		var who := b.get_u8()
+		var prog := b.get_u8()
+		if i < term_states.size():
+			if term_states[i][0] == 2 and st != 2:
+				sfx.play("restored")
+				announcer.say("system restored")
+			term_states[i] = [st, who, prog]
+	pizza_state = b.get_u8()
+	pizza_who = b.get_u8()
+	var pizza_pos := Vector3(b.get_float(), b.get_float(), b.get_float())
+	pizza_arm = b.get_u8()
+	pizza_node.visible = pizza_state == 1
+	if pizza_state == 1:
+		pizza_node.position = pizza_pos + Vector3(0, 0.6, 0)
+	var holding := pizza_state == 2 and pizza_who == my_id
+	if holding and ammo[W_PIZZA] == 0:
+		weapon = W_PIZZA  # it goes straight into your hands
+	ammo[W_PIZZA] = 1 if holding else 0
+	for t in 2:
+		var fs := b.get_u8()
+		var carrier := b.get_u8()
+		flag_state[t] = [fs, carrier, Vector3(b.get_float(), b.get_float(), b.get_float())]
+	var n := b.get_u8()
+	if size < 58 + mask_len + nt * 3 + n * 38:
+		return
+	last_snap_tick = tick
+	base_tick = tick
+	base_ack = ack
+	if absf(server_tick - tick) > 12.0:
+		server_tick = tick
+	else:
+		server_tick = lerpf(server_tick, tick, 0.1)
+	var seen := {}
+	for i in n:
+		var id := b.get_u8()
+		var pos := Vector3(b.get_float(), b.get_float(), b.get_float())
+		var vel := Vector3(b.get_float(), b.get_float(), b.get_float())
+		var pyaw := b.get_float()
+		b.get_float()  # pitch, unused for now
+		var flags := b.get_u8()
+		var hp := b.get_u8()
+		b.get_u8()  # weapon in hand, unused for now
+		frags[id] = b.get_16()
+		if id == my_id:
+			if hp < health:
+				flash = minf(0.5, 0.2 + (health - hp) * 0.01)
+				sfx.play("hurt")
+			elif hp > health and hp - health <= 25 and health > 0:
+				health_gained = true
+			health = hp
+			_reconcile(pos, vel, flags, ack)
+		else:
+			seen[id] = true
+			var pl: Dictionary = _player(id)
+			var snaps: Array = pl["snaps"]
+			snaps.append([tick, pos, vel, pyaw])
+			if snaps.size() > 24:
+				snaps.pop_front()
+	for id: int in players.keys():
+		if not seen.has(id):
+			_remove_player(id)
+
+	var now := _now()
+	var live := {}
+	var kills := false
+	for i in b.get_u8():
+		var rid := b.get_u16()
+		var rp := Vector3(b.get_float(), b.get_float(), b.get_float())
+		var rv := Vector3(b.get_float(), b.get_float(), b.get_float())
+		live[rid] = [rp, rv, now]
+	rockets = live
+	# Events are resent for a few snapshots in case one is lost, so skip ones already seen.
+	for i in b.get_u8():
+		var eid := b.get_u32()
+		var fresh := eid > last_event
+		match b.get_u8():
+			1:
+				var shooter := b.get_u8()
+				var w := b.get_u8()
+				var from := Vector3(b.get_float(), b.get_float(), b.get_float())
+				var to := Vector3(b.get_float(), b.get_float(), b.get_float())
+				if fresh:
+					_on_shot(shooter, w, from, to)
+			2:
+				var bp := Vector3(b.get_float(), b.get_float(), b.get_float())
+				if fresh:
+					booms.append([bp, now, Color(1.0, 0.5, 0.15)])
+					sfx.play_at("boom", bp)
+			3:
+				var killer := b.get_u8()
+				var dead := b.get_u8()
+				var kw := b.get_u8()
+				if fresh:
+					kills = true
+					_on_kill(killer, dead, kw)
+			4:
+				var attacker := b.get_u8()
+				var target := b.get_u8()
+				b.get_u8()
+				if fresh and attacker == my_id and target != my_id:
+					hit_time = now
+					sfx.play("hit")
+			5:
+				b.get_u8()
+				b.get_u8()
+				if fresh:
+					announcer.say("warning terminal breach")
+			6:
+				var ti := b.get_u8()
+				var pid := b.get_u8()
+				if fresh and ti < terminals.size():
+					var eff: int = terminals[ti][1]
+					announcer.say(_nick(pid) + " has breached the terminal")
+					announcer.say(["all players revealed", "blackout", "low gravity"][eff])
+					sfx.play("breach")
+					feed.append(["%s breached a terminal: %s" % [_nick(pid), MapDraw.TERM_LABELS[eff]], now])
+			7:
+				if fresh:
+					pizza_note_time = now
+					feed.append(["The Pizza Box has appeared", now])
+					sfx.play("pizza_spawn")
+					announcer.say("the pizza box has appeared")
+			8:
+				var taker := b.get_u8()
+				if fresh:
+					feed.append(["%s has the Pizza Box" % _nick(taker), now])
+					sfx.play("pizza_taken")
+					announcer.say(_nick(taker) + " has the pizza box")
+			9:
+				b.get_u8()
+				if fresh:
+					pizza_flash = 1.0
+					feed.append(["IT'S PIZZA TIME", now])
+					sfx.play("pizza")
+					announcer.say_now("its pizza time")
+					for pid: int in players:  # everyone goes up in yellow
+						var pn: MeshInstance3D = players[pid]["node"]
+						booms.append([pn.position, now, MapDraw.PIZZA_COLOR])
+			10:
+				var from := b.get_u8()
+				var text := b.get_utf8_string(b.get_u8())
+				if fresh:
+					chat_log.append([("SERVER" if from == 255 else str(names.get(from, "?"))) + ": " + text, now])
+					if bot:
+						print("chat: ", chat_log[-1][0])
+					if chat_log.size() > 8:
+						chat_log.pop_front()
+					sfx.play("switch")
+			11:
+				var ft := b.get_u8()
+				var what := b.get_u8()
+				var who := b.get_u8()
+				if fresh and ft < 2:
+					var team_name: String = MapDraw.TEAM_NAMES[ft]
+					var by := "" if who == 255 else " by " + _nick(who)
+					feed.append(["%s flag %s%s" % [team_name, ["taken", "dropped", "returned", "CAPTURED"][what], by], now])
+					if what == 3:
+						sfx.play("frag")
+						announcer.say(MapDraw.TEAM_NAMES[1 - ft].to_lower() + " team scores")
+					else:
+						sfx.play("pizza_taken" if what == 0 else "ammo")
+						announcer.say(team_name.to_lower() + " flag " + ["taken", "dropped", "returned"][what])
+			_:
+				return
+		if fresh:
+			last_event = eid
+	if kills:
+		_check_lead()
+	if health_gained and now - death_time > 0.5:  # a pickup, not a respawn
+		sfx.play("health")
+	health_gained = false
+
+
+func _on_shot(shooter: int, w: int, from: Vector3, to: Vector3) -> void:
+	if shooter == my_id:
+		return  # our own shot was drawn the moment we fired
+	sfx.play_at(["blaster", "rocket", "rail"][w] if w < 3 else "blaster", from)
+	if players.has(shooter):
+		players[shooter]["glow"] = 1.0  # firing lights you up
+	if w != W_ROCKET and w < WEAPONS.size():
+		beams.append([from + Vector3(0, -0.15, 0), to, WEAPONS[w][2], _now(), WEAPONS[w][3]])
+		sparks.append([to, _now(), WEAPONS[w][2]])
+
+
+func _nick(id: int) -> String:
+	return str(names.get(id, "player")).get_slice("#", 0)
+
+
+func _check_lead() -> void:
+	if match_mode != 0:
+		return
+	var best_other := -9999
+	for id: int in frags:
+		if id != my_id and names.has(id):
+			best_other = max(best_other, frags[id])
+	var lead: bool = best_other > -9999 and frags.get(my_id, 0) > best_other
+	if lead != i_lead:
+		announcer.say("you have taken the lead" if lead else "you have lost the lead")
+	i_lead = lead
+
+
+func _on_kill(killer: int, dead: int, kw: int) -> void:
+	if players.has(dead):  # they burst apart in their own colour
+		var dn: MeshInstance3D = players[dead]["node"]
+		booms.append([dn.position, _now(), players[dead]["color"]])
+		sfx.play_at("burst", dn.position)
+	streaks[dead] = 0
+	if killer != dead:
+		streaks[killer] = streaks.get(killer, 0) + 1
+		if streaks[killer] == 5:
+			announcer.say(_nick(killer) + " is on a killing spree")
+		if killer == my_id and kw != W_PIZZA:
+			if _now() - last_frag_time < 3.0:
+				announcer.say("excellent")
+			elif kw == W_RAIL:
+				announcer.say("impressive")
+			last_frag_time = _now()
+	var kn := str(names.get(killer, "?"))
+	var dn := str(names.get(dead, "?"))
+	feed.append([("%s blew up" % dn) if killer == dead else ("%s fragged %s" % [kn, dn]), _now()])
+	if feed.size() > 5:
+		feed.pop_front()
+	if killer == my_id and dead != my_id and kw != W_PIZZA:
+		sfx.play("frag")
+	if dead == my_id:
+		sfx.play("death")
+		death_msg = "YOU BLEW YOURSELF UP" if killer == my_id else ("FRAGGED BY %s" % kn.to_upper())
+		death_time = _now()
+
+
+func _reconcile(pos: Vector3, vel: Vector3, flags: int, ack: int) -> void:
+	var before := Vector3(state[0], state[1], state[2])
+	state[0] = pos.x
+	state[1] = pos.y
+	state[2] = pos.z
+	state[3] = vel.x
+	state[4] = vel.y
+	state[5] = vel.z
+	state[6] = 1.0 if flags & 1 else 0.0
+	while pending.size() > 0 and pending[0][0] <= ack:
+		pending.pop_front()
+	var t := base_tick
+	for p: Array in pending:
+		t += 1  # the server runs one of our inputs per tick, so each later input lands a tick later
+		if match_phase == 0:
+			Sim.step(state, p[1], p[3], world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, t)
+	var after := Vector3(state[0], state[1], state[2])
+	if have_state and before.distance_to(after) < 3.0:
+		bot_fix = maxf(bot_fix, before.distance_to(after))  # how wrong our prediction was (test output)
+	if not have_state or before.distance_to(after) > 3.0:  # first spawn or respawn
+		have_state = true
+		prev_pos = after
+
+
+func _player(id: int) -> Dictionary:
+	if players.has(id):
+		return players[id]
+	var color := _color_for(id)
+	var node := MeshInstance3D.new()
+	node.mesh = player_mesh
+	var mat := Lines.material(4.5, color)
+	node.material_override = mat
+	node.visible = false
+	add_child(node)
+	var pl := {"node": node, "mat": mat, "snaps": [], "trail": _trail_new(color, 0.0), "glow": 0.0, "color": color}
+	players[id] = pl
+	return pl
+
+
+func _color_for(id: int) -> Color:
+	var team: int = roster[id][0] if roster.has(id) else 0
+	if team > 0:
+		return MapDraw.TEAM_COLORS[team - 1]
+	# hues from purple through red to yellow, so nobody matches the cyan map lines
+	return Color.from_hsv(fmod(0.78 + fmod(id * 0.381966, 1.0) * 0.4, 1.0), 0.8, 1.0)
+
+
+## Called when the roster changes: a player's colour follows their team.
+func _recolor(id: int) -> void:
+	var color := _color_for(id)
+	var pl: Dictionary = players[id]
+	if pl["color"] == color:
+		return
+	pl["color"] = color
+	var tint := Vector3(color.r, color.g, color.b)
+	var mat: ShaderMaterial = pl["mat"]
+	mat.set_shader_parameter("tint", tint)
+	var tr: Trail = pl["trail"]
+	tr.mat.set_shader_parameter("tint", tint)
+
+
+func _on_match(b: StreamPeerBuffer) -> void:
+	var was := match_phase
+	match_mode = b.get_u8()
+	match_phase = b.get_u8()
+	match_left = b.get_u16()
+	frag_limit = b.get_u16()
+	cap_limit = b.get_u8()
+	team_score = [b.get_16(), b.get_16()]
+	match_winner = b.get_u8()
+	ballot.clear()
+	for i in b.get_u8():
+		var votes := b.get_u8()
+		ballot.append([b.get_utf8_string(b.get_u8()), votes])
+	if match_phase == 1 and was == 0 and mode == PLAYING:
+		sfx.play("restored")
+		announcer.say_now(_winner_text().to_lower())
+	if match_phase == 0 and match_left > 60:
+		minute_called = false
+	elif match_phase == 0 and match_left == 60 and not minute_called and mode == PLAYING:
+		minute_called = true
+		announcer.say("one minute remaining")
+
+
+func _winner_text() -> String:
+	if match_winner == 255:
+		return "DRAW"
+	if match_mode != 0:
+		return "%s TEAM WINS THE MATCH" % MapDraw.TEAM_NAMES[clampi(match_winner - 1, 0, 1)]
+	return "%s WINS THE MATCH" % _nick(match_winner).to_upper()
+
+
+func _chat_open() -> void:
+	chatting = true
+	chat_edit.visible = true
+	chat_edit.text = ""
+	chat_edit.grab_focus()
+
+
+func _chat_close() -> void:
+	chatting = false
+	if chat_edit != null:
+		chat_edit.visible = false
+		chat_edit.release_focus()
+
+
+func _chat_send(text: String) -> void:
+	var bytes := text.strip_edges().to_ascii_buffer()
+	if bytes.size() > 0 and mode == PLAYING:
+		var b := StreamPeerBuffer.new()
+		b.put_u8(7)
+		b.put_u8(min(bytes.size(), 120))
+		b.put_data(bytes.slice(0, 120))
+		udp.put_packet(b.data_array)
+	_chat_close()
+
+
+func _refresh_scores() -> void:
+	for c in score_grid.get_children():
+		score_grid.remove_child(c)
+		c.queue_free()
+	var cyan := Color(0.45, 1.0, 1.0)
+	for head: String in ["PLAYER", "FRAGS", "DEATHS", "PING"]:
+		_label(score_grid, 14, Color(0.4, 0.7, 0.7)).text = head
+	var ids: Array = roster.keys()
+	ids.sort_custom(func(a: int, c: int) -> bool:
+		if roster[a][0] != roster[c][0]:
+			return roster[a][0] < roster[c][0]
+		return roster[a][1] > roster[c][1])
+	for id: int in ids:
+		var r: Array = roster[id]
+		var color: Color = cyan if r[0] == 0 else MapDraw.TEAM_COLORS[r[0] - 1]
+		_label(score_grid, 18, color).text = ("> " if id == my_id else "") + str(names.get(id, "?"))
+		_label(score_grid, 18, color).text = str(frags.get(id, r[1]))
+		_label(score_grid, 18, color).text = str(r[2])
+		_label(score_grid, 18, color).text = str(r[3])
+	var modes := ["FREE FOR ALL", "TEAM DEATHMATCH", "CAPTURE THE FLAG"]
+	score_title.text = "%s  -  %s" % [modes[clampi(match_mode, 0, 2)], map_name]
+	if match_mode != 0:
+		score_title.text += "\nRED %d   BLUE %d" % [team_score[0], team_score[1]]
+
+
+func _remove_player(id: int) -> void:
+	var node: Node = players[id]["node"]
+	node.queue_free()
+	var tr: Trail = players[id]["trail"]
+	tr.node.queue_free()
+	players.erase(id)
+
+
+func _unhandled_input(e: InputEvent) -> void:
+	if mode != PLAYING:
+		return
+	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var sens := Settings.sens * Settings.BASE_SENS
+		yaw = wrapf(yaw - e.relative.x * sens, -PI, PI)
+		pitch = clampf(pitch - e.relative.y * sens * (-1.0 if Settings.invert_y else 1.0), -1.55, 1.55)
+	elif e is InputEventKey and e.pressed and e.physical_keycode == KEY_ESCAPE:
+		if chatting:
+			_chat_close()
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif e is InputEventKey and e.pressed and not e.echo and not chatting and (e.physical_keycode == Settings.keys["chat"] or e.physical_keycode == KEY_ENTER):
+		_chat_open()
+		get_viewport().set_input_as_handled()
+	elif e is InputEventKey and e.pressed and match_phase == 1 and e.physical_keycode >= KEY_1 and e.physical_keycode < KEY_1 + ballot.size():
+		udp.put_packet(PackedByteArray([6, e.physical_keycode - KEY_1]))  # vote for the next map
+	elif e is InputEventKey and e.pressed and e.physical_keycode >= KEY_1 and e.physical_keycode <= KEY_4:
+		var want: int = e.physical_keycode - KEY_1
+		if want == 0 or ammo[want] > 0:
+			weapon = want
+	elif e is InputEventMouseButton and e.pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var step := 0
+		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
+			step = -1
+		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			step = 1
+		for k in 3 if step != 0 else 0:  # skip weapons with no ammo
+			weapon = posmod(weapon + step, WEAPONS.size())
+			if weapon == 0 or ammo[weapon] > 0:
+				break
+	elif e is InputEventMouseButton and e.pressed:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _buttons() -> int:
+	if bot:
+		bot_ticks += 1
+		if bot_use:
+			return Sim.BTN_USE
+		if bot_walk:
+			yaw = wrapf(yaw + 0.02, -PI, PI)
+			return Sim.BTN_FWD
+		if shot_path != "":  # stand still, look at the middle of the map, save a picture
+			yaw = atan2(state[0], state[2])
+			if bot_ticks == shot_tick:
+				get_viewport().get_texture().get_image().save_png(shot_path)
+				print("saved ", shot_path)
+			return Sim.BTN_FIRE
+		yaw = wrapf(yaw + 0.02, -PI, PI)
+		for w: int in [W_RAIL, W_ROCKET]:  # bots use the best weapon they have picked up
+			if weapon == 0 and ammo[w] > 0:
+				weapon = w
+		var fast := Vector2(state[3], state[5]).length() > 9.0
+		return Sim.BTN_FWD | Sim.BTN_FIRE | ((Sim.BTN_RIGHT | Sim.BTN_JUMP) if fast else 0)
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		return 0
+	var b := 0
+	if chatting or settings_panel != null:
+		return 0
+	if Settings.down("forward"): b |= Sim.BTN_FWD
+	if Settings.down("back"): b |= Sim.BTN_BACK
+	if Settings.down("left"): b |= Sim.BTN_LEFT
+	if Settings.down("right"): b |= Sim.BTN_RIGHT
+	if Settings.down("jump"): b |= Sim.BTN_JUMP
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT): b |= Sim.BTN_FIRE
+	if Settings.down("use"): b |= Sim.BTN_USE
+	return b
+
+
+func _physics_process(delta: float) -> void:
+	if mode == MENU:
+		return
+	_poll()
+	if mode == MENU:
+		return
+	var now := _now()
+	if now - last_heard > 5.0:
+		_disconnect("No answer from the server" if mode == JOINING else "Lost connection to the server")
+		return
+	if mode != PLAYING:
+		resend -= delta
+		if resend <= 0.0:
+			resend = 0.4
+			if mode == JOINING and auth_packet.size() > 0:
+				udp.put_packet(auth_packet)
+			elif mode == JOINING:
+				_send_hello()
+			else:
+				_request_chunk()
+		return
+	if not have_state:
+		_send_inputs()  # keeps the connection alive until the first snapshot arrives
+		return
+
+	var buttons := _buttons()
+	seq += 1
+	# The server receives yaw as a 32-bit float, so predict with the same rounded value.
+	var yaw32: float = PackedFloat32Array([yaw])[0]
+	pending.append([seq, yaw32, pitch, buttons, weapon, server_tick - INTERP_TICKS])
+	if pending.size() > 120:
+		pending.pop_front()
+	prev_pos = Vector3(state[0], state[1], state[2])
+	var was_ground := state[6] != 0.0
+	var vy_before := state[4]
+	var step_tick := base_tick + (seq - base_ack)
+	if match_phase == 0:  # everyone is frozen during the intermission
+		Sim.step(state, yaw32, buttons, world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, step_tick)
+	if prev_pos.distance_to(Vector3(state[0], state[1], state[2])) > 3.0:
+		prev_pos = Vector3(state[0], state[1], state[2])  # teleported: no smoothing across the jump
+		sfx.play("pad", 1.6)
+	if state[4] - vy_before > 9.0:
+		sfx.play("pad")
+	elif was_ground and buttons & Sim.BTN_JUMP:
+		sfx.play("jump")
+	_send_inputs()
+
+	var pos := Vector3(state[0], state[1], state[2])
+	var speed := Vector3(state[3], state[4], state[5]).length()
+	my_glow = _glow_step(my_glow, speed, delta)
+	_trail_add(my_trail, pos, speed, now)
+
+	# Fire. The server does the real hit check; this only draws our own shot at once.
+	if cool > 0:
+		cool -= 1
+	if buttons & Sim.BTN_FIRE and cool == 0 and (weapon == 0 or ammo[weapon] > 0) and match_phase == 0:
+		cool = WEAPONS[weapon][1]
+		my_glow = 1.0  # firing lights you up
+		recoil = 0.1
+		if weapon < 3:
+			sfx.play(["blaster", "rocket", "rail"][weapon])
+		if weapon == 0 or weapon == W_RAIL:
+			var eye := pos + Vector3(0, EYE, 0)
+			var dir := Vector3(-sin(yaw32) * cos(pitch), sin(pitch), -cos(yaw32) * cos(pitch))
+			var gun := eye + Vector3(cos(yaw32), 0, -sin(yaw32)) * 0.25 + Vector3(0, -0.25, 0)
+			var hit := eye + dir * Sim.ray_world(eye, dir, world, 300.0, step_tick)
+			beams.append([gun, hit, WEAPONS[weapon][2], now, WEAPONS[weapon][3]])
+			sparks.append([hit, now, WEAPONS[weapon][2]])
+	bot_worst = maxf(bot_worst, pos.distance_to(prev_pos))
+	if bot and bot_ticks % 60 == 0:
+		print("bot t=%ds pos=%.2f,%.2f,%.2f speed=%.1f unacked=%d others=%d biggest_step=%.2f biggest_correction=%.4f" % [bot_ticks / 60, pos.x, pos.y, pos.z, speed, pending.size(), players.size(), bot_worst, bot_fix])
+
+
+func _send_inputs() -> void:
+	var b := StreamPeerBuffer.new()
+	var n: int = min(pending.size(), 3)
+	b.put_u8(3)
+	b.put_u8(n)
+	for i in range(pending.size() - n, pending.size()):
+		var p: Array = pending[i]
+		b.put_u32(p[0])
+		b.put_float(p[1])
+		b.put_float(p[2])
+		b.put_u8(p[3])
+		b.put_u8(p[4])
+		var vt: float = maxf(p[5], 0.0)
+		b.put_u32(int(vt))
+		b.put_u8(int((vt - floor(vt)) * 256.0))
+	udp.put_packet(b.data_array)
+
+
+# ---------------------------------------------------------------- glow and trails
+
+func _glow_step(glow: float, speed: float, delta: float) -> float:
+	var target := clampf((speed - 1.0) / (GLOW_FULL_SPEED - 1.0), 0.0, 1.0)
+	return maxf(target, glow - GLOW_DECAY * delta)
+
+
+func _trail_new(color: Color, min_age: float) -> Trail:
+	var tr := Trail.new()
+	tr.mat = Lines.material(3.5, color)
+	tr.mat.set_shader_parameter("life", TRAIL_LIFE)
+	tr.mat.set_shader_parameter("min_age", min_age)  # hides the part of your own trail right behind your eyes
+	tr.mat.set_shader_parameter("brightness", 0.85)
+	tr.node.mesh = tr.mesh
+	tr.node.material_override = tr.mat
+	tr.node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(tr.node)
+	return tr
+
+
+func _trail_clear(tr: Trail) -> void:
+	tr.lines = Lines.new()
+	tr.times.clear()
+	tr.counts.clear()
+	tr.mesh.clear_surfaces()
+
+
+func _trail_add(tr: Trail, pos: Vector3, speed: float, now: float) -> void:
+	var changed := false
+	var drop := 0
+	while tr.times.size() > 0 and now - tr.times[0] > TRAIL_LIFE:
+		tr.times.pop_front()
+		drop += tr.counts.pop_front()
+	if drop > 0:
+		tr.lines.drop_front(drop)
+		changed = true
+	if speed >= TRAIL_MIN_SPEED:
+		var joined := false
+		var far := true
+		if tr.times.size() > 0:
+			var d := pos.distance_to(tr.last)
+			far = d >= TRAIL_SPACING
+			joined = d <= 3.0 and now - tr.times[-1] <= 0.25  # otherwise a new stretch (respawn, or stopped for a while)
+		if far:
+			var n := 0
+			if joined:
+				var k := clampf(speed / GLOW_FULL_SPEED, 0.35, 1.0)
+				var c := Color(k, k, k)
+				var t0: float = tr.times[-1]
+				var foot := Vector3(0, -0.85, 0)
+				var top := Vector3(0, 0.85, 0)
+				tr.lines.add_timed(tr.last + foot, pos + foot, c, t0, now)
+				tr.lines.add_timed(tr.last + top, pos + top, c, t0, now)
+				n = 2
+				if tr.times.size() % 2 == 0:
+					tr.lines.add_timed(pos + foot, pos + top, Color(k * 0.6, k * 0.6, k * 0.6), now, now)
+					n = 3
+			tr.times.append(now)
+			tr.counts.append(n)
+			tr.last = pos
+			changed = true
+	if changed:
+		tr.lines.commit(tr.mesh)
+
+
+## Builds this frame's beams, sparks, bursts and rockets.
+func _fx_draw(now: float) -> void:
+	fxl = Lines.new()
+	beams = beams.filter(func(x: Array) -> bool: return now - x[3] < x[4])
+	for bm: Array in beams:
+		var f: float = (1.0 - (now - bm[3]) / bm[4]) * 1.4
+		var c: Color = bm[2]
+		fxl.add(bm[0], bm[1], Color(c.r * f, c.g * f, c.b * f))
+	sparks = sparks.filter(func(x: Array) -> bool: return now - x[1] < 0.2)
+	for sp: Array in sparks:
+		var t: float = (now - sp[1]) / 0.2
+		var c: Color = sp[2]
+		var f := (1.0 - t) * 1.3
+		var at: Vector3 = sp[0]
+		for k in 7:  # a little star of lines flying outward
+			var d := Vector3(sin(k * 2.4), cos(k * 1.7), sin(k * 4.1 + 1.0)).normalized()
+			fxl.add(at + d * t * 0.25, at + d * (0.1 + t * 0.6), Color(c.r * f, c.g * f, c.b * f))
+	booms = booms.filter(func(x: Array) -> bool: return now - x[1] < 0.4)
+	for bo: Array in booms:
+		var t: float = (now - bo[1]) / 0.4
+		var r := lerpf(0.4, 4.0, sqrt(t))
+		var f := (1.0 - t) * 1.5
+		var bc: Color = bo[2]
+		var c := Color(bc.r * f, bc.g * f, bc.b * f)
+		var centre: Vector3 = bo[0]
+		for axis in 3:  # three rings, one around each axis
+			var u := (axis + 1) % 3
+			var v := (axis + 2) % 3
+			for k in 16:
+				var p := centre
+				var q := centre
+				p[u] += cos(k * TAU / 16.0) * r
+				p[v] += sin(k * TAU / 16.0) * r
+				q[u] += cos((k + 1) * TAU / 16.0) * r
+				q[v] += sin((k + 1) * TAU / 16.0) * r
+				fxl.add(p, q, c)
+		for k in 10:  # and shards thrown outward
+			var d := Vector3(sin(k * 2.4 + 0.5), cos(k * 1.3), sin(k * 3.7)).normalized()
+			fxl.add(centre + d * r * 0.7, centre + d * r * 1.15, c)
+	for rid: int in rockets:
+		var rk: Array = rockets[rid]
+		var vel: Vector3 = rk[1]
+		var head: Vector3 = rk[0] + vel * (now - rk[2])
+		var d := vel.normalized()
+		fxl.add(head, head - d * 1.2, Color(1.4, 0.7, 0.25))
+		fxl.add(head - d * 1.2, head - d * 6.0, Color(0.45, 0.18, 0.05))
+	fxl.commit(fx_mesh)
+
+
+## Terminals: colours, the alert banner, prompts, and the effects of an active one.
+func _terminals_update(now: float) -> Array:
+	var alert := ""
+	var breaching := false
+	var prompt := ""
+	var reveal_owner := -1
+	var blackout := false
+	low_grav = false
+	var feet := Vector3(state[0], state[1] - 0.9, state[2])
+	for i in terminals.size():
+		var ts: Array = term_states[i]
+		var eff: int = terminals[i][1]
+		var tp: Vector3 = terminals[i][0]
+		var tint := MapDraw.TERM_COLOR
+		var near := Vector2(feet.x - tp.x, feet.z - tp.z).length() < 2.2 and absf(feet.y - tp.y) < 1.5
+		match ts[0]:
+			0:
+				if near:
+					prompt = "HOLD E TO BREACH TERMINAL  -  " + MapDraw.TERM_LABELS[eff]
+			1:
+				tint = Color(1.5, 0.2, 0.1) if fmod(now * 6.0, 1.0) < 0.5 else Color(1.5, 1.5, 1.5)
+				alert = "!! TERMINAL BREACH IN PROGRESS !!"
+				breaching = true
+				if ts[1] == my_id:
+					var bars := int(ts[2] / 255.0 * 12.0)
+					prompt = "BREACHING  " + "#".repeat(bars) + "-".repeat(12 - bars)
+			2:
+				tint = Color(1.4, 0.15, 0.1)
+				alert = "%s ACTIVE  -  %s" % [MapDraw.TERM_LABELS[eff], _nick(ts[1]).to_upper()]
+				if eff == 0:
+					reveal_owner = ts[1]
+				elif eff == 1:
+					blackout = blackout or ts[1] != my_id  # whoever breached it keeps their sight
+				else:
+					low_grav = true
+			3:
+				tint = Color(0.2, 0.2, 0.25)
+		var mat: ShaderMaterial = term_nodes[i].material_override
+		mat.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+	if pizza_state == 2:
+		var line := "%s HAS THE PIZZA BOX  -  %s" % [_nick(pizza_who).to_upper(), "ARMED" if pizza_arm == 0 else "ARMED IN %d" % pizza_arm]
+		alert = line if alert == "" else line + "\n" + alert
+	elif pizza_state == 1 and now - pizza_note_time < 5.0:
+		alert = "THE PIZZA BOX HAS APPEARED" if alert == "" else "THE PIZZA BOX HAS APPEARED\n" + alert
+	hud_alert.text = alert
+	sfx.alarm(breaching)
+	hud_alert.modulate.a = 0.65 + 0.35 * sin(now * 9.0)
+	hud_prompt.text = prompt
+	var grid := map_root.get_node_or_null("grid")
+	var edges := map_root.get_node_or_null("edges")
+	if grid != null and edges != null:
+		grid.visible = not blackout
+		var em: ShaderMaterial = edges.material_override
+		em.set_shader_parameter("brightness", 0.06 if blackout else 1.0)
+	return [reveal_owner]
+
+
+func _carries_flag(id: int) -> bool:
+	for t in 2:
+		if match_mode == 2 and flag_state[t][0] == 1 and flag_state[t][1] == id:
+			return true
+	return false
+
+
+func _clock(seconds: int) -> String:
+	return "%d:%02d" % [seconds / 60, seconds % 60]
+
+
+func _match_line() -> String:
+	var time := "" if match_left == 0 else "   " + _clock(match_left)
+	if match_mode == 0:
+		return "FREE FOR ALL%s%s" % [time, "" if frag_limit == 0 else "   first to %d" % frag_limit]
+	var mine: int = roster[my_id][0] if roster.has(my_id) else 0
+	var you := "" if mine == 0 else "   you are %s" % MapDraw.TEAM_NAMES[mine - 1]
+	return "%s   RED %d - %d BLUE%s%s" % ["CAPTURE THE FLAG" if match_mode == 2 else "TEAM DEATHMATCH", team_score[0], team_score[1], time, you]
+
+
+## Flags, chat, scoreboard and the end-of-match screen.
+func _match_update(now: float) -> void:
+	for t in 2:
+		var fs: Array = flag_state[t]
+		var node := flag_nodes[t]
+		node.visible = match_mode == 2 and world["flags"][t] != null and not (fs[0] == 1 and fs[1] == my_id)
+		if fs[0] == 1 and players.has(fs[1]):
+			var carrier: MeshInstance3D = players[fs[1]]["node"]
+			node.position = carrier.position + Vector3(0, -0.9, 0)
+		else:
+			node.position = fs[2]
+		node.rotation.y += 0.02
+	if _carries_flag(my_id):
+		my_glow = 1.0
+		hud_prompt.text = "YOU HAVE THE FLAG  -  TAKE IT HOME"
+
+	var lines := ""
+	for item: Array in chat_log:
+		if chatting or now - item[1] < 12.0:
+			lines += str(item[0]) + "\n"
+	hud_chat.text = lines
+
+	var over := match_phase == 1
+	var show := over or (Settings.down("scores") and not chatting)
+	if show and now - scores_at > 0.5:
+		scores_at = now
+		_refresh_scores()
+		if over:  # the end-of-match screen: winner, map vote, then the scores
+			var text := "MATCH OVER  -  %s\n" % _winner_text()
+			if ballot.size() > 0:
+				text += "\nVote for the next map:\n"
+				for i in ballot.size():
+					text += "    press %d for %s   (%d vote%s)\n" % [i + 1, ballot[i][0], ballot[i][1], "" if ballot[i][1] == 1 else "s"]
+			score_title.text = text + "\nNext match in %d\n" % match_left
+	score_panel.visible = show
+
+
+func _process(delta: float) -> void:
+	if mode != PLAYING:
+		return
+	var now := _now()
+	var cur := Vector3(state[0], state[1], state[2])
+	cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0)
+	cam.rotation = Vector3(pitch, yaw, 0)
+	var hs := Vector2(state[3], state[5]).length()
+	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0), minf(1.0, delta * 5.0))  # widens with speed
+	MapDraw.place_movers(map_root, world, base_tick + (seq - base_ack) - 1.0 + Engine.get_physics_interpolation_fraction())
+	_match_update(now)
+	stars.position = cam.position
+	recoil = maxf(0.0, recoil - delta * 0.7)
+	for w in guns.size():
+		guns[w].visible = w == weapon
+		guns[w].position = Vector3(0.3, -0.27, -0.42 + recoil)
+	if weapon != shown_weapon:
+		shown_weapon = weapon
+		sfx.play("switch")
+	flash = maxf(0.0, flash - delta * 1.2)
+	hud_flash.color.a = flash
+	var reveal_owner: int = _terminals_update(now)[0]
+	if reveal_owner >= 0 and reveal_owner != my_id:
+		my_glow = 1.0  # everyone but the intruder is lit up
+
+	server_tick += delta * 60.0
+	var rt := server_tick - INTERP_TICKS
+	for id: int in players:
+		var pl: Dictionary = players[id]
+		var snaps: Array = pl["snaps"]
+		if snaps.is_empty():
+			continue
+		var a: Array = snaps[0]
+		var b: Array = snaps[-1]
+		for i in range(snaps.size() - 1, -1, -1):
+			if snaps[i][0] <= rt:
+				a = snaps[i]
+				b = snaps[min(i + 1, snaps.size() - 1)]
+				break
+		var t := 0.0
+		if b[0] > a[0]:
+			t = clampf((rt - a[0]) / float(b[0] - a[0]), 0.0, 1.0)
+		var pa: Vector3 = a[1]
+		var pb: Vector3 = b[1]
+		var pos := pa.lerp(pb, t) if pa.distance_to(pb) < 3.0 else pb
+		var va: Vector3 = a[2]
+		var vb: Vector3 = b[2]
+		var speed := va.lerp(vb, t).length()
+		var node: MeshInstance3D = pl["node"]
+		node.visible = true
+		node.position = pos
+		node.rotation.y = lerp_angle(a[3], b[3], t)
+		pl["glow"] = _glow_step(pl["glow"], speed, delta)
+		if (reveal_owner >= 0 and reveal_owner != id) or _carries_flag(id):
+			pl["glow"] = 1.0
+		var mat: ShaderMaterial = pl["mat"]
+		mat.set_shader_parameter("brightness", lerpf(DIM, 1.5, pl["glow"]))
+		var tr: Trail = pl["trail"]
+		_trail_add(tr, pos, speed, now)
+		tr.mat.set_shader_parameter("now", now)
+
+	my_trail.mat.set_shader_parameter("now", now)
+	_fx_draw(now)
+
+	hud_speed.text = "SPEED %3d" % int(round(hs * 32.0))  # shown in classic Quake units
+	var bars := int(round(my_glow * 10.0))
+	hud_glow.text = "GLOW " + "#".repeat(bars) + "-".repeat(10 - bars)
+	hud_info.text = "%s  -  %d online\n%s" % [map_name, players.size() + 1, _match_line()]
+	var roster := ""
+	for id: int in names:
+		roster += "%s%s  %d\n" % ["> " if id == my_id else "", names[id], frags.get(id, 0)]
+	var count := "" if weapon == 0 else " %d" % ammo[weapon]
+	if weapon == W_PIZZA:
+		count = "  ARMED - FIRE TO OPEN" if pizza_arm == 0 else "  ARMING %d" % pizza_arm
+	hud_status.text = "%s%s   HP %d" % [WEAPONS[weapon][0], count, health]
+	pizza_flash = maxf(0.0, pizza_flash - delta * 0.65)
+	if shot_path != "" and shot_tick == -2 and match_phase == 1 and match_left <= 9 and ballot.size() > 0:  # test hook: picture of the intermission
+		shot_tick = 0
+		udp.put_packet(PackedByteArray([6, 0]))
+		await get_tree().create_timer(1.0).timeout
+		get_viewport().get_texture().get_image().save_png(shot_path)
+		print("saved ", shot_path)
+	if shot_path != "" and shot_tick == -1 and pizza_flash > 0.0 and pizza_flash < 0.8:  # test hook: picture of pizza time
+		shot_tick = 0
+		get_viewport().get_texture().get_image().save_png(shot_path)
+		print("saved ", shot_path)
+	hud_pizza.color.a = pizza_flash * pizza_flash
+	pizza_node.rotation.y += delta * 3.0
+	for node in item_nodes:
+		node.rotation.y += delta * 2.0
+	cross.text = "x" if now - hit_time < 0.15 else "+"
+	var lines := ""
+	for item: Array in feed:
+		if now - item[1] < 5.0:
+			lines += str(item[0]) + "\n"
+	hud_feed.text = lines
+	hud_center.text = death_msg if now - death_time < 2.0 else ""
+	hud_roster.text = roster
+	leave_btn.visible = Input.mouse_mode != Input.MOUSE_MODE_CAPTURED
+	settings_btn.visible = leave_btn.visible

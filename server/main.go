@@ -1,0 +1,594 @@
+package main
+
+// Phosphor game server. No dependencies outside the Go standard library.
+//
+//   go run . -port 27960 -map maps/arena.map
+//
+// Wire protocol (UDP, little-endian):
+//   client -> server
+//     1 HELLO   proto u8, nameLen u8, name, keyLen u16, public key PEM   (see auth.go)
+//     2 MAPREQ  chunk u16
+//     3 INPUT   count u8, count x {seq u32, yaw f32, pitch f32, buttons u8, weapon u8,
+//               viewTick u32, viewFrac u8}   (viewTick: the server tick the player
+//               was seeing other players at, used to judge hits fairly)
+//     4 BYE
+//     5 AUTH    sigLen u16, signature of the challenge
+//     6 VOTE    map choice u8 (during the intermission)
+//     7 CHAT    len u8, text
+//   server -> client
+//     1 WELCOME id u8, chunks u16, mapLen u32, mapSerial u8
+//     2 MAPCHUNK chunk u16, data
+//     3 SNAP    tick u32, ack u32, mapSerial u8, your rockets u8, your rail slugs u8,
+//               maskLen u8, item mask (bit set = item is there to pick up),
+//               terminals u8, each {state u8 (0 ready, 1 being breached, 2 active,
+//                                   3 cooling down), who u8, progress u8},
+//               pizza box: state u8 (0 none, 1 lying there, 2 held), who u8,
+//                          pos 3xf32, seconds until armed u8
+//               flags: 2 x {state u8 (0 home, 1 carried, 2 dropped), carrier u8, pos 3xf32}
+//               n u8, n x {id u8, pos 3xf32, vel 3xf32, yaw f32, pitch f32, flags u8,
+//                          health u8, weapon u8, frags i16}
+//               rockets u8, each {id u16, pos 3xf32, vel 3xf32}
+//               events u8, each {id u32, type u8, ...}:
+//                 1 SHOT shooter u8, weapon u8, from 3xf32, to 3xf32
+//                 2 BOOM pos 3xf32
+//                 3 KILL killer u8, victim u8, weapon u8
+//                 4 HIT  attacker u8, victim u8, damage u8
+//                 5 BREACH_START terminal u8, player u8
+//                 6 BREACH_DONE  terminal u8, player u8
+//                 7 PIZZA_SPAWN, 8 PIZZA_TAKEN player u8, 9 PIZZA_TIME player u8
+//                 10 CHAT from u8 (255 = server), len u8, text
+//                 11 FLAG team u8, what u8 (0 taken, 1 dropped, 2 returned, 3 captured), player u8
+//     4 ROSTER  n u8, n x {id u8, team u8, frags i16, deaths u16, ping u16, nameLen u8, name}
+//     5 FULL
+//     6 CHALLENGE 32 random bytes
+//     7 DENIED  reason u8 (1 wrong version, 2 bad key, 3 bad signature, 4 banned, 5 kicked)
+//     8 MATCH   mode u8, phase u8, seconds left u16, frag limit u16, capture limit u8,
+//               red score i16, blue score i16, winner u8, n u8, n x {votes u8, nameLen u8, map name}
+
+import (
+	"bufio"
+	"encoding/binary"
+	"flag"
+	"log"
+	"math"
+	"math/rand"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	Proto     = 6
+	ChunkSize = 1000
+	Timeout   = 6 * time.Second
+
+	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat                      = 1, 2, 3, 4, 5, 6, 7
+	SWelcome, SMapChunk, SSnap, SRoster, SFull, SChallenge, SDenied, SMatch = 1, 2, 3, 4, 5, 6, 7, 8
+)
+
+type Client struct {
+	id     uint8
+	addr   *net.UDPAddr
+	name   string
+	st     State
+	queue  []Input
+	newest uint32 // highest input seq received
+	ack    uint32 // last input seq simulated
+	credit int    // inputs this client may still run (stops speed hacks)
+	view   Input
+	heard  time.Time
+
+	health, frags, deaths, cool int
+	ammo                        [3]int // by weapon; the blaster needs none
+	fp                          string // key fingerprint
+	weapon                      uint8
+	team                        uint8 // 0 none, 1 red, 2 blue
+	ping                        float64
+	lastChat                    uint32
+	bot                         *botState
+	hist                        [HistLen][3]float64 // past positions, for lag compensation
+	histTick                    [HistLen]uint32
+}
+
+type packet struct {
+	addr *net.UDPAddr
+	data []byte
+}
+
+type Server struct {
+	conn    *net.UDPConn
+	m       *Map
+	clients map[string]*Client
+	max     int
+	tick    uint32
+
+	rockets    []*Rocket
+	nextRocket uint16
+	events     []Event
+	nextEvent  uint32
+
+	itemBack []uint32 // per map item: tick it comes back, 0 while it is there
+	pending  map[string]*pendingAuth
+	terms    []termState
+	pizza    pizzaState
+
+	PizzaEvery float64 // average seconds between Pizza Box appearances, 0 = never
+
+	match     matchState
+	flags     [2]flagState
+	mapSerial uint8
+	maps      []string // rotation: paths of map files
+	mapIdx    int
+
+	Bots     int // fill the server with bots up to this many players
+	BotSkill int // 1 (easy) to 5 (hard)
+	botSeq   int
+
+	Name   string
+	master *net.UDPAddr
+	bans   map[string]string // fingerprint -> name
+	admins []string          // fingerprints (or their first 8+ characters)
+	banLog string
+}
+
+func NewServer(port int, m *Map, max int) (*Server, error) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{conn: conn, clients: map[string]*Client{}, max: max, pending: map[string]*pendingAuth{},
+		bans: map[string]string{}, BotSkill: 3, Name: "Phosphor server"}
+	s.match.FragLimit, s.match.CapLimit = 20, 5
+	s.useMap(m)
+	return s, nil
+}
+
+// useMap switches to a map and clears everything that belonged to the old one.
+func (s *Server) useMap(m *Map) {
+	s.m = m
+	s.itemBack = make([]uint32, len(m.Items))
+	s.terms = make([]termState, len(m.Terms))
+	s.pizza = pizzaState{}
+	s.rockets = nil
+	s.mapSerial++
+	s.resetFlags()
+	for _, c := range s.clients {
+		c.queue = nil
+		s.spawn(c)
+	}
+}
+
+func (s *Server) spawn(c *Client) {
+	sp := s.m.Spawns[rand.Intn(len(s.m.Spawns))]
+	c.st = State{Pos: [3]float64{sp[0], sp[1] + HalfH + 0.01, sp[2]}}
+	c.health = MaxHealth
+	c.ammo = [3]int{}
+}
+
+func (s *Server) freeID() (uint8, bool) {
+	used := map[uint8]bool{}
+	for _, c := range s.clients {
+		used[c.id] = true
+	}
+	for i := 0; i < s.max && i < 250; i++ {
+		if !used[uint8(i)] {
+			return uint8(i), true
+		}
+	}
+	return 0, false
+}
+
+func cleanText(b []byte, max int, strip string) string {
+	out := make([]byte, 0, max)
+	for _, ch := range b {
+		if ch >= 32 && ch < 127 && !strings.ContainsRune(strip, rune(ch)) && len(out) < max {
+			out = append(out, ch)
+		}
+	}
+	return string(out)
+}
+
+func cleanName(b []byte) string {
+	if n := strings.TrimSpace(cleanText(b, 16, "#")); n != "" {
+		return n
+	}
+	return "player"
+}
+
+func (s *Server) send(c *Client, data []byte) {
+	if c.addr != nil {
+		s.conn.WriteToUDP(data, c.addr)
+	}
+}
+
+func (s *Server) humans() int {
+	n := 0
+	for _, c := range s.clients {
+		if c.bot == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// join adds an authenticated player (or a bot) to the game.
+func (s *Server) join(key string, c *Client) {
+	c.team = s.pickTeam()
+	s.spawn(c)
+	s.clients[key] = c
+	log.Printf("%s joined as #%d (%d online)", c.name, c.id, len(s.clients))
+	s.sendRoster()
+}
+
+func (s *Server) handle(p packet) {
+	d := p.data
+	if len(d) < 1 {
+		return
+	}
+	key := p.addr.String()
+	c := s.clients[key]
+	switch {
+	case d[0] == CHello:
+		if c != nil {
+			c.heard = time.Now()
+			s.welcome(c)
+		} else {
+			s.hello(p.addr, key, d)
+		}
+		return
+	case d[0] == CAuth:
+		if c != nil {
+			s.welcome(c) // our first welcome was lost
+		} else {
+			s.auth(p.addr, key, d)
+		}
+		return
+	case c == nil:
+		return
+	}
+	c.heard = time.Now()
+	switch d[0] {
+	case CMapReq:
+		if len(d) < 3 {
+			return
+		}
+		i := int(binary.LittleEndian.Uint16(d[1:]))
+		lo := i * ChunkSize
+		if lo >= len(s.m.Text) {
+			return
+		}
+		hi := min(lo+ChunkSize, len(s.m.Text))
+		s.send(c, append([]byte{SMapChunk, d[1], d[2]}, s.m.Text[lo:hi]...))
+	case CInput:
+		if len(d) < 2 {
+			return
+		}
+		n := int(d[1])
+		if len(d) < 2+n*19 {
+			return
+		}
+		for i := 0; i < n; i++ {
+			o := 2 + i*19
+			in := Input{
+				Seq:      binary.LittleEndian.Uint32(d[o:]),
+				Yaw:      float64(math.Float32frombits(binary.LittleEndian.Uint32(d[o+4:]))),
+				Pitch:    float64(math.Float32frombits(binary.LittleEndian.Uint32(d[o+8:]))),
+				Buttons:  d[o+12],
+				Weapon:   d[o+13],
+				ViewTick: float64(binary.LittleEndian.Uint32(d[o+14:])) + float64(d[o+18])/256,
+			}
+			if in.Seq <= c.newest || math.IsNaN(in.Yaw) || math.IsInf(in.Yaw, 0) || math.IsNaN(in.Pitch) {
+				continue
+			}
+			c.newest = in.Seq
+			c.queue = append(c.queue, in)
+		}
+		if len(c.queue) > 30 {
+			c.queue = c.queue[len(c.queue)-30:]
+		}
+	case CVote:
+		if len(d) >= 2 {
+			s.vote(key, int(d[1]))
+		}
+	case CChat:
+		if len(d) >= 2 && len(d) >= 2+int(d[1]) {
+			s.chat(c, cleanText(d[2:2+int(d[1])], 120, ""))
+		}
+	case CBye:
+		s.drop(key, "left")
+	}
+}
+
+func (s *Server) drop(key, why string) {
+	if c := s.clients[key]; c != nil {
+		s.dropFlag(c)
+		delete(s.clients, key)
+		delete(s.match.votes, key)
+		log.Printf("%s %s (%d online)", c.name, why, len(s.clients))
+		s.sendRoster()
+	}
+}
+
+// kick removes a player and tells their client why (4 banned, 5 kicked).
+func (s *Server) kick(c *Client, reason uint8) {
+	for key, o := range s.clients {
+		if o == c {
+			s.send(c, []byte{SDenied, reason})
+			s.drop(key, "was removed")
+		}
+	}
+}
+
+func (s *Server) sendRoster() {
+	out := []byte{SRoster, uint8(len(s.clients))}
+	for _, c := range s.clients {
+		out = append(out, c.id, c.team)
+		out = binary.LittleEndian.AppendUint16(out, uint16(int16(c.frags)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(min(c.deaths, 65535)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(min(int(c.ping), 9999)))
+		out = append(out, uint8(len(c.name)))
+		out = append(out, c.name...)
+	}
+	for _, c := range s.clients {
+		s.send(c, out)
+	}
+}
+
+func putF32(b []byte, v float64) []byte {
+	return binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(v)))
+}
+
+func (s *Server) step() {
+	s.tick++
+	now := time.Now()
+	grav := Gravity
+	if s.lowGrav() {
+		grav = LowGravity
+	}
+	playing := s.match.Phase == PhasePlay
+	for key, c := range s.clients {
+		if c.bot != nil {
+			if playing {
+				in := s.botThink(c)
+				StepAt(&c.st, in, s.m, grav, s.tick)
+				s.fire(c, in)
+				c.view = in
+			}
+		} else {
+			if now.Sub(c.heard) > Timeout {
+				s.drop(key, "timed out")
+				continue
+			}
+			if c.credit < 8 {
+				c.credit++
+			}
+			for n := 0; n < 3 && len(c.queue) > 0 && c.credit > 0; n++ {
+				in := c.queue[0]
+				c.queue = c.queue[1:]
+				c.credit--
+				if playing { // during the intermission everyone is frozen
+					StepAt(&c.st, in, s.m, grav, s.tick)
+					s.fire(c, in)
+				}
+				c.ack = in.Seq
+				c.view = in
+				// rough ping: how far behind the present this player's view is, less the 5 ticks of smoothing
+				c.ping += (math.Max(0, float64(s.tick)-in.ViewTick-5)*1000/TickRate - c.ping) * 0.05
+				if len(c.queue) < 3 {
+					break // only run extra inputs when a backlog has built up
+				}
+			}
+		}
+		if c.st.Pos[1] < -40 {
+			s.dropFlag(c)
+			s.spawn(c)
+		}
+	}
+	if playing {
+		s.stepRockets()
+		s.stepItems()
+		s.stepTerminals()
+		s.stepPizza()
+		s.stepFlags()
+	}
+	s.stepMatch()
+	if s.tick%60 == 0 {
+		s.expirePending()
+		s.manageBots()
+		s.sendRoster()
+	}
+	if s.tick%900 == 30 {
+		s.heartbeat()
+	}
+	for _, c := range s.clients {
+		c.hist[s.tick%HistLen] = c.st.Pos
+		c.histTick[s.tick%HistLen] = s.tick
+	}
+	for len(s.events) > 0 && s.tick-s.events[0].tick > EventTicks {
+		s.events = s.events[1:]
+	}
+	if s.tick%2 != 0 {
+		return
+	}
+	body := make([]byte, 0, 64*len(s.clients))
+	body = append(body, uint8(len(s.clients)))
+	for _, c := range s.clients {
+		body = append(body, c.id)
+		body = put3(put3(body, c.st.Pos), c.st.Vel)
+		body = putF32(body, c.view.Yaw)
+		body = putF32(body, c.view.Pitch)
+		var fl uint8
+		if c.st.Ground {
+			fl = 1
+		}
+		body = append(body, fl, uint8(max(c.health, 0)), c.weapon)
+		body = binary.LittleEndian.AppendUint16(body, uint16(int16(c.frags)))
+	}
+	body = s.appendWorld(body)
+	world := append(s.itemMaskBlock(), s.termBytes()...)
+	world = append(world, s.pizzaBytes()...)
+	world = append(world, s.flagBytes()...)
+	for _, c := range s.clients {
+		if c.addr == nil {
+			continue
+		}
+		out := make([]byte, 0, 16+len(world)+len(body))
+		out = append(out, SSnap)
+		out = binary.LittleEndian.AppendUint32(out, s.tick)
+		out = binary.LittleEndian.AppendUint32(out, c.ack)
+		out = append(out, s.mapSerial, uint8(c.ammo[WRocket]), uint8(c.ammo[WRail]))
+		out = append(out, world...)
+		out = append(out, body...)
+		s.conn.WriteToUDP(out, c.addr)
+	}
+	if s.tick%30 == 0 {
+		s.sendMatch()
+	}
+}
+
+func (s *Server) itemMaskBlock() []byte {
+	mask := s.itemMask()
+	return append([]byte{uint8(len(mask))}, mask...)
+}
+
+// heartbeat tells the master server (if one is set) that this server exists.
+func (s *Server) heartbeat() {
+	if s.master == nil {
+		return
+	}
+	port := s.conn.LocalAddr().(*net.UDPAddr).Port
+	out := []byte{'H', byte(port), byte(port >> 8), uint8(s.humans()), uint8(s.max), s.match.Mode}
+	name := cleanText([]byte(s.Name), 40, "")
+	out = append(append(out, uint8(len(name))), name...)
+	mapName := cleanText([]byte(s.m.Name), 40, "")
+	out = append(append(out, uint8(len(mapName))), mapName...)
+	s.conn.WriteToUDP(out, s.master)
+}
+
+// Run blocks until stop is closed. console carries admin commands typed on the server.
+func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
+	in := make(chan packet, 1024)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := s.conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case in <- packet{addr, append([]byte(nil), buf[:n]...)}:
+			default: // drop packets rather than fall behind
+			}
+		}
+	}()
+	t := time.NewTicker(time.Second / TickRate)
+	defer t.Stop()
+	defer s.conn.Close()
+	for {
+		select {
+		case <-stop:
+			return
+		case p := <-in:
+			s.handle(p)
+		case line := <-console:
+			if reply := s.command(line); reply != "" {
+				log.Print(reply)
+			}
+		case <-t.C:
+			for more := true; more; {
+				select {
+				case p := <-in:
+					s.handle(p)
+				default:
+					more = false
+				}
+			}
+			s.step()
+		}
+	}
+}
+
+func loadMap(path string) (*Map, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMap(string(text))
+}
+
+func main() {
+	port := flag.Int("port", 27960, "UDP port")
+	mapPath := flag.String("map", "maps/arena.map", "map to start on")
+	mapList := flag.String("maps", "", "comma-separated map files to rotate through (default: every .map file next to -map)")
+	max := flag.Int("players", 16, "maximum players")
+	pizza := flag.Float64("pizza", 300, "average seconds between Pizza Box appearances (0 = never)")
+	mode := flag.String("mode", "ffa", "game mode: ffa (free for all), tdm (team deathmatch) or ctf (capture the flag)")
+	fragLimit := flag.Int("fraglimit", 20, "frags to win (team total in tdm); 0 = no limit")
+	capLimit := flag.Int("caplimit", 5, "flag captures to win in ctf")
+	timeLimit := flag.Int("timelimit", 600, "match length in seconds; 0 = no limit")
+	bots := flag.Int("bots", 0, "fill the server with bots up to this many players")
+	botSkill := flag.Int("botskill", 3, "bot skill, 1 (easy) to 5 (hard)")
+	name := flag.String("name", "Phosphor server", "server name shown in the server list")
+	master := flag.String("master", "", "master server to appear on, host:port (see ../master)")
+	admins := flag.String("admins", "", "comma-separated key fingerprints allowed to use /commands in chat")
+	flag.Parse()
+
+	m, err := loadMap(*mapPath)
+	if err != nil {
+		log.Fatalf("%s: %v", *mapPath, err)
+	}
+	s, err := NewServer(*port, m, *max)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if *mapList != "" {
+		s.maps = strings.Split(*mapList, ",")
+	} else {
+		s.maps, _ = filepath.Glob(filepath.Join(filepath.Dir(*mapPath), "*.map"))
+		sort.Strings(s.maps)
+	}
+	for i, p := range s.maps {
+		if filepath.Clean(p) == filepath.Clean(*mapPath) {
+			s.mapIdx = i
+		}
+	}
+	modes := map[string]uint8{"ffa": ModeFFA, "tdm": ModeTDM, "ctf": ModeCTF}
+	md, ok := modes[*mode]
+	if !ok {
+		log.Fatalf("unknown mode %q (ffa, tdm or ctf)", *mode)
+	}
+	s.match.Mode, s.match.FragLimit, s.match.CapLimit, s.match.TimeLimit = md, *fragLimit, *capLimit, *timeLimit
+	s.PizzaEvery, s.Bots, s.BotSkill, s.Name = *pizza, *bots, min(max2(*botSkill, 1), 5), *name
+	if *admins != "" {
+		s.admins = strings.Split(*admins, ",")
+	}
+	if *master != "" {
+		if s.master, err = net.ResolveUDPAddr("udp4", *master); err != nil {
+			log.Fatalf("master server %q: %v", *master, err)
+		}
+	}
+	s.banLog = "bans.txt"
+	s.loadBans()
+	s.startMatch()
+	log.Printf("%s on UDP port %d: %s on %q, %d player slots, %d maps in rotation", s.Name, *port, strings.ToUpper(*mode), m.Name, *max, len(s.maps))
+	log.Print("type help for admin commands")
+
+	console := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			console <- sc.Text()
+		}
+	}()
+	s.Run(make(chan struct{}), console)
+}
+
+func max2(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
