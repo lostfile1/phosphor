@@ -4,6 +4,20 @@ Vector-style multiplayer arena shooter. Quake movement, and anything that moves
 fast leaves a glowing afterimage: speed makes you visible, standing still makes
 you fade. Firing also lights you up for a moment.
 
+![A rocket bursts close by in a free-for-all on Test Arena](docs/screenshots/combat.png)
+
+| | |
+|---|---|
+| ![Capture the flag on Crossfire](docs/screenshots/ctf.png) | ![Bridges and a high deck on Towers](docs/screenshots/towers.png) |
+| Capture the flag on Crossfire | Towers: bridges, a lift and a high deck |
+| ![The four power-ups, and a burn-in trail in front of an ordinary one](docs/screenshots/powerups.png) | ![The disco ball is on: the arena changes colour and the walls count down](docs/screenshots/disco.png) |
+| Power-ups, and a white-hot burn-in trail beside an ordinary one | The disco ball: colours cycle and the scoreboard walls count down |
+| ![End of the match: the winner, the map vote and the scores](docs/screenshots/vote.png) | ![The map editor](docs/screenshots/editor.png) |
+| End of a match: the winner, the map vote and the scores | The map editor |
+
+The screenshots come from bot matches rendered in software on a machine with
+no graphics card, so the glow is softer than it is on real hardware.
+
 What is in this build:
 
 - Go server and Godot client, up to 16 players
@@ -14,7 +28,7 @@ What is in this build:
 - Key-based login: players show as nickname#12345678
 - A robot announcer with a built-in speech synthesiser
 - Sound effects synthesised in the style of an early-80s arcade sound chip
-- The Pizza Box: a very rare pickup that frags everyone else in the arena
+- The Pizza Box: a rare pickup (at most once a match) that frags everyone else in the arena
 - Terminals players can breach to black out the map, reveal everyone, or lower gravity
 - Matches with a frag limit and timer, a winner screen, and a vote for the next map
 - Team deathmatch and capture the flag
@@ -127,6 +141,7 @@ You spawn with the blaster only and lose the others when fragged.
   A pickup gives 10 (25 max) and comes back after 10 seconds.
 - Railgun: 80 damage, instant hit, slow. A pickup gives 5 slugs (15 max), back after 10 seconds.
 - Health: +25 up to 100, back after 15 seconds. Left alone if you are at full health.
+- Pizza Box (weapon 4): only while you hold one; see below.
 
 The numbers are in `server/combat.go` (`weapons` and `itemRules`).
 
@@ -231,9 +246,12 @@ recorded samples, so there is nothing to license.
 
     announcer.say("you have taken the lead")
 
-It says: "fight" on joining, "excellent" for two frags within three seconds,
-"impressive" for a railgun frag, lead changes, a player's five-frag spree, and
-new players by name. Known words use hand-written sounds (the `DICT` table);
+It says: "fight" on joining, "first blood", "excellent" for two frags within
+three seconds, "impressive" for a railgun frag, lead changes, a player's
+five-frag spree, new players by name, the last minute and the winner, flag
+events, terminal breaches, the Pizza Box (appeared, who has it, "it's pizza
+time", "pizza denied"), the disco ball, the name of a power-up you pick up,
+taunts, and the dry remarks described under The living arena. Known words use hand-written sounds (the `DICT` table);
 player names go through spelling rules. Pitch, speed and crunch are constants
 at the top of the file.
 

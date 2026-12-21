@@ -2182,6 +2182,10 @@ func _process(delta: float) -> void:
 		await get_tree().create_timer(1.0).timeout
 		get_viewport().get_texture().get_image().save_png(shot_path)
 		print("saved ", shot_path)
+	if shot_path != "" and shot_tick == -3 and disco_state == 2 and disco_left <= 12 and players.size() > 0:  # test hook: picture of the disco
+		shot_tick = 0
+		get_viewport().get_texture().get_image().save_png(shot_path)
+		print("saved ", shot_path)
 	if shot_path != "" and shot_tick == -1 and pizza_flash > 0.0 and pizza_flash < 0.8:  # test hook: picture of pizza time
 		shot_tick = 0
 		get_viewport().get_texture().get_image().save_png(shot_path)
