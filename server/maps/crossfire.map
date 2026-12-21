@@ -15,10 +15,10 @@ ramp 25 0 -3    5 2 6  +x
 flag red -33 2 0
 flag blue 33 2 0
 
-# the middle wall with a gap, and a pad to hop it
+# the middle wall with a gap, and a pad in the gap up onto the south half of the wall
 box -1 0 -14    2 4 9
 box -1 0 5      2 4 9
-pad -1 0 -1     2 0.3 2   0 13 0
+pad -1 0 -1     2 0.3 2   0 15.5 -10
 
 # cover
 box -18 0 -12   2 3 2

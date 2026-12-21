@@ -902,6 +902,36 @@ func TestMapsAndBotCTF(t *testing.T) {
 			}
 		}
 	}
+	// no jump pad, teleporter, or resting platform may be buried in a block,
+	// and every jump pad must throw a player somewhere they can land
+	for _, f := range files {
+		mm, _ := loadMap(f)
+		check := func(what string, b Box) {
+			for _, o := range mm.Boxes {
+				if boxesOverlap(b, o) {
+					t.Fatalf("%s: %s %v is inside the block %v", f, what, b, o)
+				}
+			}
+		}
+		for _, p := range mm.Pads {
+			check("jump pad", p.Box)
+			st := State{Pos: [3]float64{(p.Min[0] + p.Max[0]) / 2, p.Max[1] - 0.2 + HalfH, (p.Min[2] + p.Max[2]) / 2}}
+			landed := false
+			for i := 0; i < 10*TickRate && !landed; i++ {
+				Step(&st, Input{}, mm, Gravity)
+				landed = st.Ground && i > 10
+			}
+			if !landed || st.Pos[1] < -1 {
+				t.Fatalf("%s: the jump pad at %v never lands its player (ended at %v)", f, p.Min, st.Pos)
+			}
+		}
+		for _, tl := range mm.Teles {
+			check("teleporter", tl.Box)
+		}
+		for _, mv := range mm.Movers {
+			check("platform", mv.Box)
+		}
+	}
 	m, _ := loadMap("maps/crossfire.map")
 	srv, err := NewServer(0, m, 8)
 	if err != nil {
@@ -1132,4 +1162,13 @@ func TestBotsOnEveryMap(t *testing.T) {
 		}
 		srv.conn.Close()
 	}
+}
+
+func boxesOverlap(a, b Box) bool {
+	for i := 0; i < 3; i++ {
+		if a.Max[i] <= b.Min[i]+0.01 || a.Min[i] >= b.Max[i]-0.01 {
+			return false
+		}
+	}
+	return true
 }
