@@ -221,6 +221,16 @@ func ParseMap(text string) (*Map, error) {
 					m.Terms = append(m.Terms, Terminal{[3]float64{v[0], v[1], v[2]}, eff})
 				}
 			}
+		case "board":
+			// a scoreboard wall: board x y z facing [letter height]. Only the client draws it.
+			if _, err = nums(1, 3); err == nil {
+				if _, err = word(4, rampDirs, "facing (+x, -x, +z or -z)"); err == nil && len(f) > 5 {
+					var h []float64
+					if h, err = nums(5, 1); err == nil && (h[0] < 0.3 || h[0] > 20) {
+						err = fmt.Errorf("line %d: board letter height must be between 0.3 and 20", line)
+					}
+				}
+			}
 		case "flag":
 			if len(f) < 2 {
 				err = fmt.Errorf("line %d: flag needs a team (red or blue)", line)

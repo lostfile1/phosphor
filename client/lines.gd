@@ -18,6 +18,11 @@ uniform vec3 tint = vec3(1.0);
 uniform float now = 0.0;            // trails only: lines fade out over "life" seconds
 uniform float life = 0.0;
 uniform float min_age = 0.0;
+uniform vec4 ripples[8];            // rings of light that run along the lines: centre xyz, start time w
+uniform float ripple_power[8];
+uniform float ripple_now = 0.0;
+uniform float ripple_gain = 0.0;    // 0 = these lines ignore ripples
+varying vec3 world_pos;
 varying vec3 col;
 varying float across_w;  // side * w and w: dividing them in the fragment shader gives a value that is
 varying float pos_w;     // even across the screen, however steeply the line runs into the distance
@@ -30,9 +35,11 @@ void vertex() {
 	float near = -0.12;
 	if (a.z > near && b.z > near) {
 		POSITION = vec4(2.0, 2.0, 2.0, 1.0);  // wholly behind the camera
+		world_pos = vec3(0.0);
 	} else {
 		if (a.z > near) a = mix(b, a, (near - b.z) / (a.z - b.z));
 		if (b.z > near) b = mix(a, b, (near - a.z) / (b.z - a.z));
+		world_pos = (INV_VIEW_MATRIX * a).xyz;
 		a.xyz *= 0.998;  // a hair nearer the eye, so lines never flicker against the black faces under them
 		b.xyz *= 0.998;
 		vec4 ca = PROJECTION_MATRIX * a;
@@ -57,7 +64,18 @@ void vertex() {
 void fragment() {
 	float across = across_w / pos_w;
 	float d = across * across;
-	ALBEDO = col * max(exp(-d * 6.0) + 0.25 * exp(-d * 1.6) - 0.05, 0.0);
+	float beam = max(exp(-d * 6.0) + 0.25 * exp(-d * 1.6) - 0.05, 0.0);
+	float lift = 0.0;
+	if (ripple_gain > 0.0) {
+		for (int i = 0; i < 8; i++) {
+			float age = ripple_now - ripples[i].w;
+			if (age >= 0.0 && age < 1.8) {
+				float off = distance(world_pos, ripples[i].xyz) - age * 16.0;  // the ring spreads at 16 m/s
+				lift += ripple_power[i] * exp(-off * off * 0.7) * (1.0 - age / 1.8);
+			}
+		}
+	}
+	ALBEDO = (col * (1.0 + lift * ripple_gain * 3.0) + vec3(lift * ripple_gain * 0.12)) * beam;
 }
 """
 

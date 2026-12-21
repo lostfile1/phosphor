@@ -15,6 +15,8 @@ package main
 //     5 AUTH    sigLen u16, signature of the challenge, nameLen u8, name, keyLen u16, public key PEM
 //     6 VOTE    map choice u8 (during the intermission)
 //     7 CHAT    len u8, text
+//     8 TAUNT   line u8
+//     9 SPEC    1 to watch as a spectator, 0 to join the game
 //   server -> client
 //     1 WELCOME id u8, chunks u16, mapLen u32, mapSerial u8
 //     2 MAPCHUNK chunk u16, data
@@ -25,6 +27,7 @@ package main
 //               pizza box: state u8 (0 none, 1 lying there, 2 held), who u8,
 //                          pos 3xf32, seconds until armed u8
 //               flags: 2 x {state u8 (0 home, 1 carried, 2 dropped), carrier u8, pos 3xf32}
+//               disco ball: state u8 (0 none, 1 lying there, 2 party on), pos 3xf32, seconds left u8
 //               n u8, n x {id u8, pos 3xf32, vel 3xf32, yaw f32, pitch f32, flags u8,
 //                          health u8, weapon u8, frags i16}
 //               rockets u8, each {id u16, pos 3xf32, vel 3xf32}
@@ -38,7 +41,8 @@ package main
 //                 7 PIZZA_SPAWN, 8 PIZZA_TAKEN player u8, 9 PIZZA_TIME player u8
 //                 10 CHAT from u8 (255 = server), len u8, text
 //                 11 FLAG team u8, what u8 (0 taken, 1 dropped, 2 returned, 3 captured), player u8
-//     4 ROSTER  n u8, n x {id u8, team u8, frags i16, deaths u16, ping u16, nameLen u8, name}
+//                 12 DISCO_SPAWN, 13 DISCO_START player u8, 14 TAUNT player u8, line u8
+//     4 ROSTER  n u8, n x {id u8, team u8 (0 none, 1 red, 2 blue, 3 spectator), frags i16, deaths u16, ping u16, nameLen u8, name}
 //     5 FULL
 //     6 CHALLENGE 32 bytes to sign
 //     7 DENIED  reason u8 (1 wrong version, 2 bad key, 3 bad signature, 4 banned, 5 kicked)
@@ -62,11 +66,11 @@ import (
 )
 
 const (
-	Proto     = 7
+	Proto     = 8
 	ChunkSize = 1000
 	Timeout   = 6 * time.Second
 
-	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat                      = 1, 2, 3, 4, 5, 6, 7
+	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat, CTaunt, CSpec       = 1, 2, 3, 4, 5, 6, 7, 8, 9
 	SWelcome, SMapChunk, SSnap, SRoster, SFull, SChallenge, SDenied, SMatch = 1, 2, 3, 4, 5, 6, 7, 8
 )
 
@@ -89,6 +93,7 @@ type Client struct {
 	team                        uint8 // 0 none, 1 red, 2 blue
 	ping                        float64
 	lastChat                    uint32
+	lastTaunt                   uint32
 	bot                         *botState
 	hist                        [HistLen][3]float64 // past positions, for lag compensation
 	histTick                    [HistLen]uint32
@@ -103,6 +108,7 @@ type Server struct {
 	conn    *net.UDPConn
 	m       *Map
 	clients map[string]*Client
+	specs   map[string]*Client // spectators: connected and watching, but not in the game
 	max     int
 	tick    uint32
 
@@ -115,8 +121,12 @@ type Server struct {
 	secret   [32]byte // for login challenges, new on every start
 	terms    []termState
 	pizza    pizzaState
+	disco    discoState
 
 	PizzaEvery float64 // average seconds between Pizza Box appearances, 0 = never
+	DiscoEvery float64 // the same for the disco ball
+	pizzaSeen  bool    // the Pizza Box appears at most once a match
+	quietFrags bool    // set while the Pizza Box goes off: its frags are counted separately
 
 	match     matchState
 	flags     [2]flagState
@@ -140,7 +150,7 @@ func NewServer(port int, m *Map, max int) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{conn: conn, clients: map[string]*Client{}, max: min(max2(max, 1), 250),
+	s := &Server{conn: conn, clients: map[string]*Client{}, specs: map[string]*Client{}, max: min(max2(max, 1), 250),
 		bans: map[string]string{}, BotSkill: 3, Name: "Phosphor server"}
 	s.match.FragLimit, s.match.CapLimit = 20, 5
 	crand.Read(s.secret[:])
@@ -153,7 +163,7 @@ func (s *Server) useMap(m *Map) {
 	s.m = m
 	s.itemBack = make([]uint32, len(m.Items))
 	s.terms = make([]termState, len(m.Terms))
-	s.pizza = pizzaState{}
+	s.pizza, s.disco = pizzaState{}, discoState{}
 	s.rockets = nil
 	s.mapSerial++
 	s.resetFlags()
@@ -175,7 +185,10 @@ func (s *Server) freeID() (uint8, bool) {
 	for _, c := range s.clients {
 		used[c.id] = true
 	}
-	for i := 0; i < s.max && i < 250; i++ {
+	for _, c := range s.specs {
+		used[c.id] = true
+	}
+	for i := 0; i < 250; i++ {
 		if !used[uint8(i)] {
 			return uint8(i), true
 		}
@@ -232,6 +245,9 @@ func (s *Server) handle(p packet) {
 	}
 	key := p.addr.String()
 	c := s.clients[key]
+	if c == nil {
+		c = s.specs[key]
+	}
 	switch {
 	case d[0] == CHello:
 		if c != nil {
@@ -303,44 +319,113 @@ func (s *Server) handle(p packet) {
 		if len(d) >= 2 && len(d) >= 2+int(d[1]) {
 			s.chat(c, cleanText(d[2:2+int(d[1])], 120, ""))
 		}
+	case CTaunt:
+		if len(d) >= 2 && s.clients[key] != nil && s.tick-c.lastTaunt > 4*TickRate && s.match.Phase == PhasePlay {
+			c.lastTaunt = s.tick
+			s.event([]byte{EvTaunt, c.id, d[1] % 8})
+		}
+	case CSpec:
+		if len(d) >= 2 {
+			s.setSpectator(key, d[1] != 0)
+		}
 	case CBye:
 		s.drop(key, "left")
 	}
 }
 
-func (s *Server) drop(key, why string) {
-	if c := s.clients[key]; c != nil {
+// setSpectator moves a connected person between playing and watching.
+func (s *Server) setSpectator(key string, watch bool) {
+	if c := s.clients[key]; c != nil && watch && c.bot == nil {
+		if len(s.specs) >= MaxSpectators {
+			s.say(255, c.name+": the spectator seats are full")
+			return
+		}
 		s.dropFlag(c)
+		if s.pizza.state == PizzaHeld && s.pizza.who == c.id {
+			s.pizza = pizzaState{}
+		}
 		delete(s.clients, key)
-		delete(s.match.votes, key)
-		log.Printf("%s %s (%d online)", c.name, why, len(s.clients))
+		c.queue, c.team = nil, 0
+		s.specs[key] = c
+		s.sendRoster()
+	} else if c := s.specs[key]; c != nil && !watch {
+		if len(s.clients) >= s.max && !s.removeBot() {
+			s.say(255, c.name+": the game is full")
+			return
+		}
+		delete(s.specs, key)
+		c.frags, c.deaths = 0, 0
+		c.team = s.pickTeam()
+		s.spawn(c)
+		s.clients[key] = c
 		s.sendRoster()
 	}
 }
 
+// everyone is every connected person: players, bots and spectators.
+func (s *Server) everyone() []*Client {
+	out := make([]*Client, 0, len(s.clients)+len(s.specs))
+	for _, c := range s.clients {
+		out = append(out, c)
+	}
+	for _, c := range s.specs {
+		out = append(out, c)
+	}
+	return out
+}
+
+func (s *Server) drop(key, why string) {
+	c := s.clients[key]
+	if c != nil {
+		s.dropFlag(c)
+		delete(s.clients, key)
+	} else if c = s.specs[key]; c != nil {
+		delete(s.specs, key)
+	} else {
+		return
+	}
+	delete(s.match.votes, key)
+	log.Printf("%s %s (%d online)", c.name, why, len(s.clients))
+	s.sendRoster()
+}
+
 // kick removes a player and tells their client why (4 banned, 5 kicked).
 func (s *Server) kick(c *Client, reason uint8) {
-	for key, o := range s.clients {
-		if o == c {
-			s.send(c, []byte{SDenied, reason})
-			s.drop(key, "was removed")
+	for _, group := range []map[string]*Client{s.clients, s.specs} {
+		for key, o := range group {
+			if o == c {
+				s.send(c, []byte{SDenied, reason})
+				s.drop(key, "was removed")
+			}
 		}
 	}
 }
 
 func (s *Server) sendRoster() {
-	out := []byte{SRoster, uint8(len(s.clients))}
-	for _, c := range s.clients {
-		out = append(out, c.id, c.team)
+	all := s.everyone()
+	out := []byte{SRoster, uint8(len(all))}
+	for _, c := range all {
+		team := c.team
+		if s.specs[c.addrKey()] == c {
+			team = 3
+		}
+		out = append(out, c.id, team)
 		out = binary.LittleEndian.AppendUint16(out, uint16(int16(c.frags)))
 		out = binary.LittleEndian.AppendUint16(out, uint16(min(c.deaths, 65535)))
 		out = binary.LittleEndian.AppendUint16(out, uint16(min(int(c.ping), 9999)))
 		out = append(out, uint8(len(c.name)))
 		out = append(out, c.name...)
 	}
-	for _, c := range s.clients {
+	for _, c := range all {
 		s.send(c, out)
 	}
+}
+
+func (c *Client) addrKey() string {
+	if c.addr == nil {
+		return ""
+	}
+	return c.addr.String()
 }
 
 func putF32(b []byte, v float64) []byte {
@@ -355,6 +440,13 @@ func (s *Server) step() {
 		grav = LowGravity
 	}
 	playing := s.match.Phase == PhasePlay
+	for key, c := range s.specs { // spectators: keep the connection alive, nothing to simulate
+		if now.Sub(c.heard) > Timeout {
+			s.drop(key, "timed out")
+		} else if n := len(c.queue); n > 0 {
+			c.ack, c.queue = c.queue[n-1].Seq, nil
+		}
+	}
 	for key, c := range s.clients {
 		if c.bot != nil {
 			if playing {
@@ -398,6 +490,7 @@ func (s *Server) step() {
 		s.stepItems()
 		s.stepTerminals()
 		s.stepPizza()
+		s.stepDisco()
 		s.stepFlags()
 	}
 	s.stepMatch()
@@ -436,7 +529,8 @@ func (s *Server) step() {
 	world := append(s.itemMaskBlock(), s.termBytes()...)
 	world = append(world, s.pizzaBytes()...)
 	world = append(world, s.flagBytes()...)
-	for _, c := range s.clients {
+	world = append(world, s.discoBytes()...)
+	for _, c := range s.everyone() {
 		if c.addr == nil {
 			continue
 		}
@@ -529,7 +623,8 @@ func main() {
 	mapPath := flag.String("map", "maps/arena.map", "map to start on")
 	mapList := flag.String("maps", "", "comma-separated map files to rotate through (default: every .map file next to -map)")
 	max := flag.Int("players", 16, "maximum players")
-	pizza := flag.Float64("pizza", 300, "average seconds between Pizza Box appearances (0 = never)")
+	pizza := flag.Float64("pizza", 300, "average seconds before the Pizza Box appears, at most once a match (0 = never)")
+	disco := flag.Float64("disco", 240, "average seconds between disco ball appearances (0 = never)")
 	mode := flag.String("mode", "ffa", "game mode: ffa (free for all), tdm (team deathmatch) or ctf (capture the flag)")
 	fragLimit := flag.Int("fraglimit", 20, "frags to win (team total in tdm); 0 = no limit")
 	capLimit := flag.Int("caplimit", 5, "flag captures to win in ctf")
@@ -566,6 +661,7 @@ func main() {
 		log.Fatalf("unknown mode %q (ffa, tdm or ctf)", *mode)
 	}
 	s.match.Mode, s.match.FragLimit, s.match.CapLimit, s.match.TimeLimit = md, *fragLimit, *capLimit, *timeLimit
+	s.DiscoEvery = *disco
 	s.PizzaEvery, s.Bots, s.BotSkill, s.Name = *pizza, *bots, min(max2(*botSkill, 1), 5), *name
 	if *admins != "" {
 		s.admins = strings.Split(*admins, ",")

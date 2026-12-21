@@ -218,7 +218,9 @@ func (s *Server) damage(victim, attacker *Client, dmg int, weapon uint8) {
 		return
 	}
 	victim.deaths++
-	if attacker != nil && attacker != victim {
+	if s.quietFrags {
+		// the Pizza Box pays its holder a fixed bonus afterwards
+	} else if attacker != nil && attacker != victim {
 		attacker.frags++
 		if s.teamMode() && !s.ctf() {
 			s.match.score[attacker.team-1]++
@@ -528,6 +530,7 @@ const (
 	PizzaNone, PizzaGround, PizzaHeld = 0, 1, 2
 	PizzaStayTicks                    = 45 * TickRate // how long it waits to be picked up
 	PizzaArmTicks                     = 5 * TickRate  // delay before the holder can open it
+	PizzaFrags                        = 3             // frags for opening it, however many it wipes out
 )
 
 type pizzaState struct {
@@ -543,9 +546,10 @@ func (s *Server) stepPizza() {
 	switch pz.state {
 	case PizzaNone:
 		// PizzaEvery is the average number of seconds between appearances (0 = never)
-		if s.PizzaEvery > 0 && len(s.clients) > 0 && rand.Float64() < 1/(s.PizzaEvery*TickRate) {
+		if s.PizzaEvery > 0 && !s.pizzaSeen && len(s.clients) > 0 && rand.Float64() < 1/(s.PizzaEvery*TickRate) {
 			sp := s.m.Spawns[rand.Intn(len(s.m.Spawns))]
 			*pz = pizzaState{state: PizzaGround, pos: sp, until: s.tick + PizzaStayTicks}
+			s.pizzaSeen = true // a rare event, not a second weapon: once a match at most
 			s.event([]byte{EvPizzaSpawn})
 		}
 	case PizzaGround:
@@ -575,10 +579,27 @@ func (s *Server) pizzaTime(c *Client) {
 	}
 	s.pizza.state = PizzaNone
 	s.event([]byte{EvPizzaTime, c.id})
+	// Everyone else dies, but it is worth a fixed few frags however full the server
+	// is, so it makes a moment without deciding the match.
+	before := 0
+	for _, o := range s.clients {
+		before += o.deaths
+	}
+	s.quietFrags = true
 	for _, o := range s.clients {
 		if o != c {
 			s.damage(o, c, 9999, WPizza)
 		}
+	}
+	s.quietFrags = false
+	after := 0
+	for _, o := range s.clients {
+		after += o.deaths
+	}
+	bonus := min(PizzaFrags, after-before)
+	c.frags += bonus
+	if s.teamMode() && !s.ctf() && c.team > 0 {
+		s.match.score[c.team-1] += bonus
 	}
 }
 
@@ -590,4 +611,55 @@ func (s *Server) pizzaBytes() []byte {
 		arm = int(pz.armAt-s.tick+TickRate-1) / TickRate
 	}
 	return append(out, uint8(arm))
+}
+
+// The disco ball: another rare thing that turns up at a spawn point. Touch it
+// and for a while every player in the arena is lit up in cycling colours, so
+// nobody can hide. It hurts no one.
+const (
+	DiscoNone, DiscoGround, DiscoOn = 0, 1, 2
+	DiscoStayTicks                  = 40 * TickRate
+	DiscoPartyTicks                 = 15 * TickRate
+)
+
+type discoState struct {
+	state uint8
+	pos   [3]float64
+	until uint32
+}
+
+func (s *Server) stepDisco() {
+	d := &s.disco
+	switch d.state {
+	case DiscoNone:
+		if s.DiscoEvery > 0 && len(s.clients) > 0 && rand.Float64() < 1/(s.DiscoEvery*TickRate) {
+			*d = discoState{state: DiscoGround, pos: s.m.Spawns[rand.Intn(len(s.m.Spawns))], until: s.tick + DiscoStayTicks}
+			s.event([]byte{EvDiscoSpawn})
+		}
+	case DiscoGround:
+		if s.tick >= d.until {
+			d.state = DiscoNone
+			return
+		}
+		for _, c := range s.clients {
+			if touching(c, d.pos) {
+				d.state, d.until = DiscoOn, s.tick+DiscoPartyTicks
+				s.event([]byte{EvDiscoStart, c.id})
+				break
+			}
+		}
+	case DiscoOn:
+		if s.tick >= d.until {
+			d.state = DiscoNone
+		}
+	}
+}
+
+func (s *Server) discoBytes() []byte {
+	d := &s.disco
+	left := 0
+	if d.state != DiscoNone && d.until > s.tick {
+		left = int(d.until-s.tick+TickRate-1) / TickRate
+	}
+	return append(put3([]byte{d.state}, d.pos), uint8(min(left, 255)))
 }

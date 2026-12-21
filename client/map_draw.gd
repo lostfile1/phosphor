@@ -102,6 +102,25 @@ static func pizza_node() -> MeshInstance3D:
 	return Lines.node(l, Lines.material(4.5, PIZZA_COLOR))
 
 
+## The disco ball: a faceted ball hanging under a beacon.
+static func disco_node() -> MeshInstance3D:
+	var l := Lines.new()
+	var w := Color.WHITE
+	for ring in 3:  # three rings of latitude and six meridians make the facets
+		var y := (ring - 1) * 0.3
+		var r := sqrt(0.2025 - y * y)
+		for k in 8:
+			l.add(Vector3(cos(k * TAU / 8.0) * r, y, sin(k * TAU / 8.0) * r), Vector3(cos((k + 1) * TAU / 8.0) * r, y, sin((k + 1) * TAU / 8.0) * r), w)
+	for k in 6:
+		var a := k * TAU / 6.0
+		for seg in 6:
+			var p0 := -PI / 2.0 + seg * PI / 6.0
+			var p1 := -PI / 2.0 + (seg + 1) * PI / 6.0
+			l.add(Vector3(cos(a) * cos(p0), sin(p0), sin(a) * cos(p0)) * 0.45, Vector3(cos(a) * cos(p1), sin(p1), sin(a) * cos(p1)) * 0.45, w)
+	l.add(Vector3(0, 0.45, 0), Vector3(0, 30.0, 0), Color(0.3, 0.3, 0.3))
+	return Lines.node(l, Lines.material(4.5, Color(0.9, 0.5, 1.0)))
+
+
 ## A terminal: a console on a stand with a slanted screen and an aerial.
 static func terminal_node() -> MeshInstance3D:
 	var l := Lines.new()

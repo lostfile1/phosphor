@@ -18,6 +18,8 @@ const (
 	FlagTaken, FlagFell, FlagReturned, FlagCaptured = 0, 1, 2, 3
 	FlagReturnTicks                                 = 20 * TickRate
 	EvChat, EvFlag                                  = 10, 11
+	EvDiscoSpawn, EvDiscoStart, EvTaunt             = 12, 13, 14
+	MaxSpectators                                   = 8
 	NoWinner                                        = 255
 )
 
@@ -76,7 +78,7 @@ func (s *Server) startMatch() {
 		s.itemBack[i] = 0
 	}
 	s.terms = make([]termState, len(s.m.Terms))
-	s.pizza, s.rockets = pizzaState{}, nil
+	s.pizza, s.disco, s.rockets, s.pizzaSeen = pizzaState{}, discoState{}, nil, false
 	s.resetFlags()
 	for _, c := range s.clients {
 		c.team = 0
@@ -113,8 +115,8 @@ func (s *Server) stepMatch() {
 		}
 		return
 	}
-	if s.humans() == 0 {
-		mt.start = s.tick // the clock only runs while someone is playing
+	if s.humans()+len(s.specs) == 0 {
+		mt.start = s.tick // the clock only runs while someone is playing or watching
 		return
 	}
 	// has anyone won?
@@ -218,7 +220,7 @@ func (s *Server) sendMatch() {
 		out = append(out, uint8(votes[i]), uint8(len(name)))
 		out = append(out, name...)
 	}
-	for _, c := range s.clients {
+	for _, c := range s.everyone() {
 		s.send(c, out)
 	}
 }

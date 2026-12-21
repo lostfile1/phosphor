@@ -162,7 +162,7 @@ func TestNetworkPrediction(t *testing.T) {
 		ack = binary.LittleEndian.Uint32(p[5:])
 		base := 13 + int(p[12])    // skip the map serial, ammo and the item mask
 		base += 1 + 3*int(p[base]) // and the terminals
-		base += 15 + 28            // and the pizza box and flags
+		base += 15 + 28 + 14       // and the pizza box, flags and disco ball
 		n := int(p[base])
 		for i := 0; i < n; i++ {
 			o := base + 1 + i*38
@@ -488,7 +488,7 @@ func TestPizzaBox(t *testing.T) {
 	before := c.frags
 	c.cool = 0
 	srv.fire(c, Input{Buttons: BtnFire, Weapon: WPizza})
-	if c.frags != before+2 || srv.pizza.state != PizzaNone || c.health != MaxHealth {
+	if c.frags != before+2 || srv.pizza.state != PizzaNone || c.health != MaxHealth || a.deaths == 0 || b.deaths == 0 {
 		t.Fatalf("pizza time should frag the other two: frags %d state %d", c.frags, srv.pizza.state)
 	}
 	kills := 0
@@ -856,28 +856,53 @@ func TestChatAndAdmin(t *testing.T) {
 // Every shipped map must load, and bots must be able to play capture the flag on Crossfire.
 func TestMapsAndBotCTF(t *testing.T) {
 	files, _ := filepath.Glob("maps/*.map")
-	if len(files) < 2 {
-		t.Fatal("expected at least two maps")
+	if len(files) < 4 {
+		t.Fatal("expected at least four maps")
 	}
 	for _, f := range files {
 		if _, err := loadMap(f); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
 	}
-	m, _ := loadMap("maps/crossfire.map")
-	// nothing may be placed inside a wall: every spawn, item and flag must be standable
-	spots := append([][3]float64{m.Flags[0], m.Flags[1]}, m.Spawns...)
-	for _, it := range m.Items {
-		spots = append(spots, it.Pos)
-	}
-	for _, p := range spots {
-		c := [3]float64{p[0], p[1] + HalfH + 0.05, p[2]}
-		for i := range m.Boxes {
-			if overlaps(&c, &m.Boxes[i]) {
-				t.Fatalf("crossfire: %v is inside a block", p)
+	// nothing may be placed inside a block or under a ramp: every spawn, pickup,
+	// terminal, flag and teleporter exit must be somewhere a player can stand
+	for _, f := range files {
+		mm, _ := loadMap(f)
+		spots := append([][3]float64{}, mm.Spawns...)
+		for t := 0; t < 2; t++ {
+			if mm.HasFlags[t] {
+				spots = append(spots, mm.Flags[t])
+			}
+		}
+		for _, it := range mm.Items {
+			spots = append(spots, it.Pos)
+		}
+		for _, tm := range mm.Terms {
+			spots = append(spots, tm.Pos)
+		}
+		for _, tl := range mm.Teles {
+			spots = append(spots, tl.Dest)
+		}
+		for _, p := range spots {
+			c := [3]float64{p[0], p[1] + HalfH + 0.05, p[2]}
+			for i := range mm.Boxes {
+				if overlaps(&c, &mm.Boxes[i]) {
+					t.Fatalf("%s: %v is inside a block", f, p)
+				}
+			}
+			for i := range mm.Ramps {
+				r := &mm.Ramps[i]
+				if r.over(&c) && c[1]-HalfH < r.height(&c)-0.01 && c[1]+HalfH > r.Min[1] {
+					t.Fatalf("%s: %v is inside a ramp", f, p)
+				}
+			}
+			// and it must have something to stand on within a short drop
+			if d := mm.rayWorld([3]float64{p[0], p[1] + 0.5, p[2]}, [3]float64{0, -1, 0}, 3, 0); d >= 3 {
+				t.Fatalf("%s: %v floats in mid-air", f, p)
 			}
 		}
 	}
+	m, _ := loadMap("maps/crossfire.map")
 	srv, err := NewServer(0, m, 8)
 	if err != nil {
 		t.Fatal(err)
@@ -905,5 +930,198 @@ func TestMapsAndBotCTF(t *testing.T) {
 	t.Logf("crossfire CTF, 6 bots, 4 minutes: flags taken %d times, score red %d blue %d", taken, srv.match.score[0], srv.match.score[1])
 	if taken == 0 {
 		t.Fatal("bots never reached a flag")
+	}
+}
+
+func TestPizzaIsRareAndCapped(t *testing.T) {
+	m, _ := ParseMap("box -50 -1 -50 100 1 100\nspawn 0 0 0")
+	srv, err := NewServer(0, m, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.conn.Close()
+	var holder *Client
+	for i := 0; i < 12; i++ {
+		c := &Client{id: uint8(i), health: MaxHealth, st: State{Pos: [3]float64{float64(10 + i*2), HalfH, 20}}}
+		srv.clients[string(rune('a'+i))] = c
+		if i == 0 {
+			holder = c
+		}
+	}
+	srv.startMatch()
+	for _, c := range srv.clients {
+		c.st.Pos = [3]float64{float64(10 + int(c.id)*2), HalfH, 20}
+	}
+	srv.PizzaEvery = 1.0 / TickRate
+	srv.tick = 100
+	srv.stepPizza()
+	holder.st.Pos = [3]float64{0, HalfH, 0}
+	srv.stepPizza()
+	srv.tick += PizzaArmTicks
+	srv.fire(holder, Input{Buttons: BtnFire, Weapon: WPizza})
+	if holder.frags != PizzaFrags {
+		t.Fatalf("wiping 11 players should be worth %d frags, got %d", PizzaFrags, holder.frags)
+	}
+	// it does not come back in the same match
+	for i := 0; i < 1000; i++ {
+		srv.tick++
+		srv.stepPizza()
+	}
+	if srv.pizza.state != PizzaNone {
+		t.Fatal("the Pizza Box appeared twice in one match")
+	}
+	srv.startMatch()
+	srv.tick++
+	srv.stepPizza()
+	if srv.pizza.state != PizzaGround {
+		t.Fatal("a new match should allow it again")
+	}
+}
+
+func TestDiscoTauntSpectate(t *testing.T) {
+	m, err := ParseMap("box -50 -1 -50 100 1 100\nspawn 0 0 0\nboard 0 3 -49 +z 2\nboard 0 3 49 -z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseMap("spawn 0 0 0\nboard 0 3 0 up"); err == nil {
+		t.Fatal("a board needs a real facing")
+	}
+	srv, err := NewServer(0, m, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.conn.Close()
+	srv.startMatch()
+	addr := func(n byte) *net.UDPAddr { return &net.UDPAddr{IP: net.IPv4(10, 0, 0, n), Port: 7} }
+	a := &Client{id: 0, addr: addr(1), health: MaxHealth, heard: time.Now().Add(time.Hour)}
+	b := &Client{id: 1, addr: addr(2), health: MaxHealth, heard: time.Now().Add(time.Hour)}
+	srv.join(addr(1).String(), a)
+	srv.join(addr(2).String(), b)
+	a.st.Pos, b.st.Pos = [3]float64{20, HalfH, 20}, [3]float64{-20, HalfH, 20}
+
+	// disco ball
+	srv.DiscoEvery = 1.0 / TickRate
+	srv.tick = 50
+	srv.stepDisco()
+	if srv.disco.state != DiscoGround {
+		t.Fatal("disco ball should appear")
+	}
+	a.st.Pos = [3]float64{0, HalfH, 0}
+	srv.stepDisco()
+	if srv.disco.state != DiscoOn || a.health != MaxHealth || b.health != MaxHealth {
+		t.Fatal("touching the ball should start the party and hurt nobody")
+	}
+	srv.tick += DiscoPartyTicks
+	srv.stepDisco()
+	if srv.disco.state != DiscoNone {
+		t.Fatal("the party should end")
+	}
+	srv.DiscoEvery = 0
+
+	// taunts are relayed, but not more than one every few seconds
+	count := func(kind byte) (n int) {
+		for _, e := range srv.events {
+			if e.data[0] == kind {
+				n++
+			}
+		}
+		return
+	}
+	srv.tick += 1000
+	srv.handle(packet{addr(1), []byte{CTaunt, 2}})
+	srv.handle(packet{addr(1), []byte{CTaunt, 3}})
+	if count(EvTaunt) != 1 {
+		t.Fatalf("expected one taunt, got %d", count(EvTaunt))
+	}
+
+	// spectating: b steps out, is no longer a target, and can come back
+	srv.handle(packet{addr(2), []byte{CSpec, 1}})
+	if len(srv.clients) != 1 || len(srv.specs) != 1 {
+		t.Fatalf("b should be watching: %d players %d spectators", len(srv.clients), len(srv.specs))
+	}
+	srv.handle(packet{addr(2), []byte{CTaunt, 1}}) // spectators cannot taunt
+	if count(EvTaunt) != 1 {
+		t.Fatal("a spectator taunted")
+	}
+	srv.tick += 60
+	srv.handle(packet{addr(2), append([]byte{CChat, 2}, "hi"...)}) // but they can chat
+	if count(EvChat) != 1 {
+		t.Fatal("spectator chat should work")
+	}
+	if id, ok := srv.freeID(); !ok || id == b.id {
+		t.Fatal("a spectator's id must stay reserved")
+	}
+	// the freed slot is taken by someone else: b cannot rejoin a full game
+	c := &Client{id: 2, addr: addr(3), health: MaxHealth, heard: time.Now().Add(time.Hour)}
+	srv.join(addr(3).String(), c)
+	srv.handle(packet{addr(2), []byte{CSpec, 0}})
+	if len(srv.specs) != 1 {
+		t.Fatal("b should not get into a full game")
+	}
+	srv.drop(addr(3).String(), "left")
+	srv.handle(packet{addr(2), []byte{CSpec, 0}})
+	if len(srv.clients) != 2 || len(srv.specs) != 0 || b.health != MaxHealth {
+		t.Fatalf("b should be playing again: %d players %d spectators", len(srv.clients), len(srv.specs))
+	}
+	for i := 0; i < 120; i++ { // and a full step with a spectator present must be safe
+		if i == 5 {
+			srv.handle(packet{addr(2), []byte{CSpec, 1}})
+		}
+		srv.step()
+	}
+}
+
+// Bots must be able to get around and fight on every shipped map.
+func TestBotsOnEveryMap(t *testing.T) {
+	files, _ := filepath.Glob("maps/*.map")
+	for _, f := range files {
+		m, err := loadMap(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(0, m, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.match.FragLimit, srv.match.TimeLimit = 0, 0
+		srv.clients["human"] = &Client{id: 200, health: MaxHealth, heard: time.Now().Add(time.Hour)}
+		srv.Bots = 7
+		srv.startMatch()
+		lo, hi := [3]float64{1e9, 1e9, 1e9}, [3]float64{-1e9, -1e9, -1e9}
+		for _, b := range m.Boxes {
+			for a := 0; a < 3; a++ {
+				lo[a], hi[a] = math.Min(lo[a], b.Min[a]), math.Max(hi[a], b.Max[a])
+			}
+		}
+		seen := map[[2]int]bool{} // 4 m squares some bot has stood in
+		falls := 0
+		for i := 0; i < 120*TickRate; i++ {
+			srv.clients["human"].st = State{Pos: [3]float64{0, 60, 0}} // parked out of the way
+			srv.step()
+			for _, c := range srv.clients {
+				if c.bot == nil {
+					continue
+				}
+				for a := 0; a < 3; a++ {
+					if math.IsNaN(c.st.Pos[a]) || c.st.Pos[a] < lo[a]-1 || c.st.Pos[a] > hi[a]+60 {
+						falls++
+					}
+				}
+				seen[[2]int{int(math.Floor(c.st.Pos[0] / 4)), int(math.Floor(c.st.Pos[2] / 4))}] = true
+			}
+		}
+		frags := 0
+		for _, c := range srv.clients {
+			frags += max(c.frags, 0)
+		}
+		area := (hi[0] - lo[0]) * (hi[2] - lo[2]) / 16
+		t.Logf("%-22s 6 bots, 2 minutes: %3d frags, visited %2.0f%% of the floor plan", m.Name, frags, float64(len(seen))/area*100)
+		if falls > 0 {
+			t.Fatalf("%s: a bot left the map %d times", f, falls)
+		}
+		if frags < 5 || float64(len(seen))/area < 0.25 {
+			t.Fatalf("%s: bots are not getting around (%d frags, %d squares)", f, frags, len(seen))
+		}
+		srv.conn.Close()
 	}
 }

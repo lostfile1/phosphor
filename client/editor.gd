@@ -7,10 +7,11 @@ const Sim = preload("res://sim.gd")
 const Lines = preload("res://lines.gd")
 const MapDraw = preload("res://map_draw.gd")
 const Settings = preload("res://settings.gd")
+const VectorFont = preload("res://vector_font.gd")
 
 signal closed
 
-const TOOLS := ["BOX", "JUMP PAD", "SPAWN", "HEALTH", "ROCKETS", "RAILGUN", "DELETE", "TERMINAL", "RAMP", "TELEPORTER", "PLATFORM", "FLAG"]
+const TOOLS := ["BOX", "JUMP PAD", "SPAWN", "HEALTH", "ROCKETS", "RAILGUN", "DELETE", "TERMINAL", "RAMP", "TELEPORTER", "PLATFORM", "FLAG", "SCOREBOARD"]
 const T_BOX := 0
 const T_PAD := 1
 const T_SPAWN := 2
@@ -20,6 +21,7 @@ const T_RAMP := 8
 const T_TELE := 9
 const T_MOVER := 10
 const T_FLAG := 11
+const T_BOARD := 12
 const MOVER_DIRS := [Vector3.UP, Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]
 const MOVER_DIR_NAMES := ["up", "+x", "-x", "+z", "-z"]
 const HINTS := [
@@ -33,6 +35,7 @@ const HINTS := [
 	"Click where players step in, then where they come out.",
 	"Click the two corners of a moving platform. Wheel: how far. Shift+wheel: seconds per trip. R: direction.",
 	"Click to place a team's flag base (capture the flag). Wheel: red or blue.",
+	"Aim at a wall and click to hang a scoreboard there, facing you. Wheel: letter size.",
 ]
 const DEFAULT_MAP := """name My Arena
 box -20 -1 -20 40 1 40
@@ -57,6 +60,8 @@ var mover_dist := 4.0
 var mover_secs := 4.0
 var mover_dir := 0
 var flag_team := 0
+var boards: Array = []   # scoreboard walls: [position, facing, letter height]
+var board_h := 1.6
 var walk_tick := 0
 var term_effect := 1
 var map_name := "My Arena"
@@ -203,6 +208,7 @@ func _load_text(text: String) -> void:
 		var o := i * 10
 		movers.append([Vector3(mvs[o], mvs[o + 1], mvs[o + 2]), Vector3(mvs[o + 3], mvs[o + 4], mvs[o + 5]), Vector3(mvs[o + 6], mvs[o + 7], mvs[o + 8]), mvs[o + 9] / 60.0])
 	flags = m["flags"]
+	boards = m["boards"]
 	spawns = Array(m["spawns"])
 	items = m["items"]
 	terminals = m["terminals"]
@@ -233,6 +239,8 @@ func to_text() -> String:
 	for team in 2:
 		if flags[team] != null:
 			t += "flag %s %s\n" % [Sim.TEAMS[team], _v(flags[team])]
+	for bd: Array in boards:
+		t += "board %s %s %s\n" % [_v(bd[0]), Sim.RAMP_DIRS[bd[1]], _num(bd[2])]
 	for s: Vector3 in spawns:
 		t += "spawn %s\n" % _v(s)
 	for it: Array in items:
@@ -272,6 +280,11 @@ func _rebuild() -> void:
 			var fnode := MapDraw.flag_node(team)
 			fnode.position = flags[team]
 			marker_root.add_child(fnode)
+	if boards.size() > 0:  # scoreboards, with sample text so their size can be judged
+		var bl := Lines.new()
+		for bd: Array in boards:
+			_board_sample(bl, bd[0], bd[1], bd[2], 1.0)
+		marker_root.add_child(Lines.node(bl, Lines.material(5.0)))
 	if movers.size() > 0:  # show where each platform travels to
 		var ml := Lines.new()
 		for mv: Array in movers:
@@ -419,6 +432,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				mover_dist = clampf(mover_dist + d, 1.0, 60.0)
 			elif tool == T_FLAG:
 				flag_team = 1 - flag_team
+			elif tool == T_BOARD:
+				board_h = clampf(snappedf(board_h + d * 0.2, 0.2), 0.4, 8.0)
 			elif tool == T_PAD and e.shift_pressed:
 				pad_out = clampf(pad_out + d, 0.0, 30.0)
 			elif tool == T_PAD:
@@ -440,6 +455,24 @@ func _box_from(a: Vector3, b: Vector3) -> Array:
 	if mx.z - mn.z < 1.0:
 		mx.z = mn.z + 1.0
 	return [mn, mx]
+
+
+func _board_sample(l: Lines, at: Vector3, facing: int, h: float, bright: float) -> void:
+	var n: Vector3 = [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD][facing]
+	var right := (-n).cross(Vector3.UP)
+	var rows := ["1ST PLAYER 12", "ZAX FRAGGED VEC", "8:32"]
+	var colours := [Color(0.6, 1.0, 1.0), Color(1.0, 0.8, 0.2), Color(1.0, 0.3, 0.25)]
+	for row in 3:
+		var size := h if row != 1 else h * 0.75
+		VectorFont.write(l, rows[row], at + n * 0.08 + Vector3.UP * ((1 - row) * h * 1.6 - size * 0.5), right, Vector3.UP, size, colours[row] * bright)
+
+
+## Which way a board at a point should face to look at the camera (as Sim.RAMP_DIRS).
+func _board_facing(at: Vector3) -> int:
+	var d := pos - at
+	if absf(d.x) > absf(d.z):
+		return 0 if d.x > 0.0 else 1
+	return 2 if d.z > 0.0 else 3
 
 
 ## The ramp direction (0 +x, 1 -x, 2 +z, 3 -z) nearest to where the camera faces.
@@ -480,6 +513,11 @@ func _click() -> void:
 		flags[flag_team] = cursor
 		_rebuild()
 		return
+	if tool == T_BOARD:
+		if boards.size() < 8:
+			boards.append([cursor, _board_facing(cursor), board_h])
+		_rebuild()
+		return
 	if tool == T_PAD:
 		pads.append([cursor + Vector3(-1, 0, -1), cursor + Vector3(1, 0.3, 1), _pad_velocity()])
 	elif tool == T_SPAWN:
@@ -500,8 +538,8 @@ func _delete_aimed() -> void:
 	var best := -1
 	var best_list: Array = []
 	var best_d := reach + 0.5
-	var lists: Array = [pads, spawns, items, terminals, teles]
-	var reach_of: Array = [1.3, 0.9, 0.8, 0.9, 1.3]
+	var lists: Array = [pads, spawns, items, terminals, teles, boards]
+	var reach_of: Array = [1.3, 0.9, 0.8, 0.9, 1.3, 2.0]
 	for team in 2:  # flags
 		if flags[team] != null:
 			var fc: Vector3 = flags[team] + Vector3(0, 1.1, 0)
@@ -511,7 +549,7 @@ func _delete_aimed() -> void:
 				flags[team] = null
 				_rebuild()
 				return
-	for kind in 5:
+	for kind in 6:
 		var list: Array = lists[kind]
 		for i in list.size():
 			var c: Vector3
@@ -521,6 +559,8 @@ func _delete_aimed() -> void:
 				c = list[i] + Vector3(0, 0.9, 0)
 			elif kind == 2:
 				c = list[i][1] + Vector3(0, 0.7, 0)
+			elif kind == 5:
+				c = list[i][0]
 			else:
 				c = list[i][0] + Vector3(0, 0.8, 0)
 			var along := (c - eye).dot(dir)
@@ -613,6 +653,8 @@ func _process(delta: float) -> void:
 			var travel: Vector3 = MOVER_DIRS[mover_dir] * mover_dist
 			MapDraw.box_edges(pl, b[0], top, gold if corner_set else gold * 0.45)
 			MapDraw.box_edges(pl, b[0] + travel, top + travel, gold * 0.45)
+		elif tool == T_BOARD:
+			_board_sample(pl, cursor, _board_facing(cursor), board_h, 0.6)
 		elif tool == T_TELE:
 			var from := corner if corner_set else cursor
 			MapDraw.box_edges(pl, from + Vector3(-1, 0, -1), from + Vector3(1, 0.3, 1), MapDraw.TELE_COLOR)
@@ -642,12 +684,14 @@ func _process(delta: float) -> void:
 		extra = "   moves %d %s, %.1f s per trip" % [int(mover_dist), MOVER_DIR_NAMES[mover_dir], mover_secs]
 	elif tool == T_FLAG:
 		extra = "   team: %s" % MapDraw.TEAM_NAMES[flag_team]
+	elif tool == T_BOARD:
+		extra = "   letter size %.1f" % board_h
 	elif tool == T_PAD:
 		extra = "   power %d   distance %d" % [int(pad_up), int(pad_out)]
 	elif tool == T_TERMINAL:
 		extra = "   effect: %s" % MapDraw.TERM_LABELS[term_effect]
 	hud_hint.text = "Tab: back to building" if walking else HINTS[tool] + extra + "\n1-9, 0 tools (Q/E for more)  -  WASD fly, Space up, C down, Shift fast  -  Z undo  -  Tab walk test  -  Esc save / load / exit"
-	hud_info.text = "%s\n%d blocks  %d ramps  %d pads\n%d platforms  %d teleporters\n%d spawns  %d pickups  %d terminals" % [map_name, boxes.size(), ramps.size(), pads.size(), movers.size(), teles.size(), spawns.size(), items.size(), terminals.size()]
+	hud_info.text = "%s\n%d blocks  %d ramps  %d pads\n%d platforms  %d teleporters\n%d spawns  %d pickups  %d terminals  %d scoreboards" % [map_name, boxes.size(), ramps.size(), pads.size(), movers.size(), teles.size(), spawns.size(), items.size(), terminals.size(), boards.size()]
 
 
 # ---------------------------------------------------------------- self test
@@ -693,6 +737,9 @@ func self_test(shot: String) -> void:
 	_click()
 	cursor = Vector3(11, 0, 1)
 	_click()
+	tool = T_BOARD
+	cursor = Vector3(0, 3, -20)
+	_click()
 	tool = T_FLAG
 	cursor = Vector3(-15, 0, 0)
 	_click()
@@ -706,14 +753,14 @@ func self_test(shot: String) -> void:
 	_undo()
 	var built := to_text()
 	_load_text(built)
-	print("editor: counts ", boxes.size(), " boxes ", pads.size(), " pads ", spawns.size(), " spawns ", items.size(), " items ", terminals.size(), " terminals ", ramps.size(), " ramps ", teles.size(), " teleporters ", movers.size(), " platforms ", flags)
+	print("editor: counts ", boxes.size(), " boxes ", pads.size(), " pads ", spawns.size(), " spawns ", items.size(), " items ", terminals.size(), " terminals ", ramps.size(), " ramps ", teles.size(), " teleporters ", movers.size(), " platforms ", flags, " boards ", boards)
 	print("editor: reload matches ", to_text() == built)
 	name_edit.text = "Editor Test"
 	_save()
 	print("editor: ", panel_msg.text.replace("\n", " | "))
 	_refresh_files()
 	print("editor: files ", file_list.item_count)
-	for k in 12:
+	for k in 13:
 		_undo()
 	print("editor: undo back to start ", to_text() == start)
 	_load_text(built)

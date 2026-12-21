@@ -12,9 +12,11 @@ const Announcer = preload("res://announcer.gd")
 const Sfx = preload("res://sfx.gd")
 const Settings = preload("res://settings.gd")
 const Panels = preload("res://panels.gd")
+const VectorFont = preload("res://vector_font.gd")
+const Music = preload("res://music.gd")
 const MapEditor = preload("res://editor.gd")
 
-const PROTO := 7
+const PROTO := 8
 const DEFAULT_PORT := 27960
 const EYE := 0.7
 const INTERP_TICKS := 5.0
@@ -112,6 +114,30 @@ var key: CryptoKey             # this player's identity (see server/auth.go)
 var auth_packet := PackedByteArray()
 var announcer := Announcer.new()
 var sfx := Sfx.new()
+var music := Music.new()
+
+const TAUNTS := ["too slow", "is that all", "catch me", "boring"]
+var ripples: Array = []        # rings of light running through the map's lines: [centre, start time, strength]
+var ripple_next := 0
+var marks: Array = []          # scorch rings left by rockets: [position, time]
+var debris: Array = []         # pieces of fragged players: [start, velocity, colour, time, direction]
+var board_nodes: Array[MeshInstance3D] = []
+var board_shown := ""
+var board_at := -10.0
+var banner := ""               # short-lived headline for the scoreboard walls
+var banner_until := -10.0
+var disco_state := 0           # 0 none, 1 ball lying in the arena, 2 party on
+var disco_left := 0
+var disco_node: MeshInstance3D
+var disco_was := false
+var spectating := false
+var spec_pos := Vector3.ZERO
+var spec_follow := -1
+var gun_spin_until := -10.0
+var quip_time := -100.0
+var death_streak := 0
+var idle_ticks := 0
+var first_blood := false
 var shown_weapon := 0
 var health_gained := false
 var known_ids := {}
@@ -146,6 +172,8 @@ var bot_ticks := 0
 var shot_path := ""
 var shot_tick := 250
 var bot_use := false
+var bot_watch := false
+var watch_time := 0.0
 var bot_walk := false
 var bot_worst := 0.0
 var bot_fix := 0.0
@@ -201,6 +229,8 @@ func _ready() -> void:
 		elif arg == "--walk":  # bot that runs along the ground in circles without jumping
 			bot = true
 			bot_walk = true
+		elif arg == "--watch":  # test hook: become a spectator, follow someone, save a picture
+			bot_watch = true
 		elif arg == "--use":  # bot that stands still holding the use key
 			bot = true
 			bot_use = true
@@ -213,6 +243,9 @@ func _ready() -> void:
 	_load_key()
 	add_child(announcer)
 	add_child(sfx)
+	add_child(music)
+	for i in 8:
+		ripples.append([Vector3.ZERO, -100.0, 0.0])
 	_build_world()
 	_build_ui()
 	_show_menu("")
@@ -297,6 +330,9 @@ func _build_world() -> void:
 		fn.visible = false
 		add_child(fn)
 		flag_nodes.append(fn)
+	disco_node = MapDraw.disco_node()
+	disco_node.visible = false
+	add_child(disco_node)
 	pizza_node = MapDraw.pizza_node()
 	pizza_node.visible = false
 	add_child(pizza_node)
@@ -375,7 +411,7 @@ func _build_ui() -> void:
 	hud_alert.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_prompt = _label(hud, 20, Color(1.0, 0.5, 1.0))
 	hud_prompt.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
-	hud_prompt.position.y += 70
+	hud_prompt.position.y += 150
 	hud_prompt.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	hud_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_pizza = ColorRect.new()
@@ -658,6 +694,13 @@ func _clear_map() -> void:
 	term_states.clear()
 	for fn in flag_nodes:
 		fn.visible = false
+	for bn in board_nodes:
+		bn.queue_free()
+	board_nodes.clear()
+	board_shown = ""
+	marks.clear()
+	debris.clear()
+	disco_node.visible = false
 	world = Sim.empty_world()
 	rockets.clear()
 	beams.clear()
@@ -764,6 +807,8 @@ func _poll() -> void:
 					var n := b.get_u8()
 					names[id] = b.get_utf8_string(n)
 					roster[id] = [team, fr, deaths, ping]
+					if id == my_id and (team == 3) != spectating:
+						_set_spectating(team == 3)
 					if players.has(id):
 						_recolor(id)
 					if roster_seen and id != my_id and not known_ids.has(id):
@@ -812,6 +857,13 @@ func _start_playing() -> void:
 		node.position = it[1] + Vector3(0, 0.7, 0)
 		add_child(node)
 		item_nodes.append(node)
+	for bd: Array in m["boards"]:
+		var bn := MeshInstance3D.new()
+		bn.mesh = ArrayMesh.new()
+		bn.material_override = Lines.material(5.0)
+		add_child(bn)
+		board_nodes.append(bn)
+	first_blood = false
 	terminals = m["terminals"]
 	for t: Array in terminals:
 		var tn := MapDraw.terminal_node()
@@ -834,7 +886,7 @@ func _start_playing() -> void:
 func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 	var tick := b.get_u32()
 	var ack := b.get_u32()
-	if size < 58:
+	if size < 72:
 		return
 	if b.get_u8() != map_serial:
 		_reload_map()
@@ -866,6 +918,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				sfx.play("restored")
 				announcer.say("system restored")
 			term_states[i] = [st, who, prog]
+	var pizza_before := pizza_state
 	pizza_state = b.get_u8()
 	pizza_who = b.get_u8()
 	var pizza_pos := Vector3(b.get_float(), b.get_float(), b.get_float())
@@ -881,8 +934,14 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 		var fs := b.get_u8()
 		var carrier := b.get_u8()
 		flag_state[t] = [fs, carrier, Vector3(b.get_float(), b.get_float(), b.get_float())]
+	disco_state = b.get_u8()
+	var disco_pos := Vector3(b.get_float(), b.get_float(), b.get_float())
+	disco_left = b.get_u8()
+	disco_node.visible = disco_state == 1
+	if disco_state == 1:
+		disco_node.position = disco_pos + Vector3(0, 1.0, 0)
 	var n := b.get_u8()
-	if size < 58 + mask_len + nt * 3 + n * 38:
+	if size < 72 + mask_len + nt * 3 + n * 38:
 		return
 	last_snap_tick = tick
 	base_tick = tick
@@ -947,6 +1006,12 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				if fresh:
 					booms.append([bp, now, Color(1.0, 0.5, 0.15)])
 					sfx.play_at("boom", bp)
+					_ripple(bp, 1.0)
+					var drop := Sim.ray_world(bp + Vector3(0, 0.3, 0), Vector3.DOWN, world, 2.0, base_tick)
+					if drop < 2.0:  # leave a scorch ring on the floor under the blast
+						marks.append([bp + Vector3(0, 0.33 - drop, 0), now])
+						if marks.size() > 24:
+							marks.pop_front()
 			3:
 				var killer := b.get_u8()
 				var dead := b.get_u8()
@@ -966,6 +1031,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				b.get_u8()
 				if fresh:
 					announcer.say("warning terminal breach")
+					_banner("TERMINAL BREACH", 4.0)
 			6:
 				var ti := b.get_u8()
 				var pid := b.get_u8()
@@ -976,7 +1042,12 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 					sfx.play("breach")
 					feed.append(["%s breached a terminal: %s" % [_nick(pid), MapDraw.TERM_LABELS[eff]], now])
 			7:
-				if fresh:
+				if fresh and pizza_before == 2:  # its holder was fragged before opening it
+					feed.append(["The Pizza Box was dropped", now])
+					sfx.play("pizza_spawn")
+					announcer.say("pizza denied")
+					_banner("PIZZA DENIED", 4.0)
+				elif fresh:
 					pizza_note_time = now
 					feed.append(["The Pizza Box has appeared", now])
 					sfx.play("pizza_spawn")
@@ -991,6 +1062,8 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				b.get_u8()
 				if fresh:
 					pizza_flash = 1.0
+					_banner("PIZZA TIME!", 6.0)
+					_ripple(cam.position + Vector3(0, -1.5, 0), 2.5)
 					feed.append(["IT'S PIZZA TIME", now])
 					sfx.play("pizza")
 					announcer.say_now("its pizza time")
@@ -1021,6 +1094,27 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 					else:
 						sfx.play("pizza_taken" if what == 0 else "ammo")
 						announcer.say(team_name.to_lower() + " flag " + ["taken", "dropped", "returned"][what])
+			12:
+				if fresh:
+					feed.append(["A disco ball has appeared", now])
+					sfx.play("pizza_spawn", 1.4)
+			13:
+				var dj := b.get_u8()
+				if fresh:
+					feed.append(["%s started the disco" % _nick(dj), now])
+					sfx.play("frag", 1.2)
+					announcer.say("disco time")
+			14:
+				var joker := b.get_u8()
+				var line := b.get_u8()
+				if fresh:
+					var words: String = TAUNTS[line % TAUNTS.size()]
+					feed.append(["%s: %s" % [_nick(joker), words], now])
+					announcer.say(words)
+					if players.has(joker):
+						players[joker]["spin"] = now + 0.8
+					elif joker == my_id:
+						gun_spin_until = now + 0.8
 			_:
 				return
 		if fresh:
@@ -1036,6 +1130,8 @@ func _on_shot(shooter: int, w: int, from: Vector3, to: Vector3) -> void:
 	if shooter == my_id:
 		return  # our own shot was drawn the moment we fired
 	sfx.play_at(["blaster", "rocket", "rail"][w] if w < 3 else "blaster", from)
+	if w == W_RAIL:
+		_ripple(to, 0.7)
 	if players.has(shooter):
 		players[shooter]["glow"] = 1.0  # firing lights you up
 	if w != W_ROCKET and w < WEAPONS.size():
@@ -1061,10 +1157,19 @@ func _check_lead() -> void:
 
 
 func _on_kill(killer: int, dead: int, kw: int) -> void:
-	if players.has(dead):  # they burst apart in their own colour
+	if not first_blood and killer != dead:
+		first_blood = true
+		announcer.say("first blood")
+	if players.has(dead):  # they burst apart in their own colour, and the pieces lie about for a while
 		var dn: MeshInstance3D = players[dead]["node"]
 		booms.append([dn.position, _now(), players[dead]["color"]])
 		sfx.play_at("burst", dn.position)
+		_ripple(dn.position + Vector3(0, -0.9, 0), 0.5)
+		for k in 14:
+			var out := Vector3(sin(k * 2.4 + 0.3), 0.5 + 0.5 * cos(k * 1.9), cos(k * 2.4 + 0.3)).normalized()
+			debris.append([dn.position, out * (3.0 + (k % 5)), players[dead]["color"], _now(), Vector3(cos(k * 3.1), sin(k * 1.3), sin(k * 3.1)).normalized()])
+		while debris.size() > 120:
+			debris.pop_front()
 	streaks[dead] = 0
 	if killer != dead:
 		streaks[killer] = streaks.get(killer, 0) + 1
@@ -1083,6 +1188,14 @@ func _on_kill(killer: int, dead: int, kw: int) -> void:
 		feed.pop_front()
 	if killer == my_id and dead != my_id and kw != W_PIZZA:
 		sfx.play("frag")
+	if killer == my_id and dead != my_id:
+		death_streak = 0
+	if dead == my_id and killer == my_id:
+		_quip(["that was you", "nicely done", "user error"])
+	elif dead == my_id:
+		death_streak += 1
+		if death_streak == 3 or death_streak == 6:
+			_quip(["try moving", "have you considered dodging"])
 	if dead == my_id:
 		sfx.play("death")
 		death_msg = "YOU BLEW YOURSELF UP" if killer == my_id else ("FRAGGED BY %s" % kn.to_upper())
@@ -1108,6 +1221,8 @@ func _reconcile(pos: Vector3, vel: Vector3, flags: int, ack: int) -> void:
 	var after := Vector3(state[0], state[1], state[2])
 	if have_state and before.distance_to(after) < 3.0:
 		bot_fix = maxf(bot_fix, before.distance_to(after))  # how wrong our prediction was (test output)
+	if have_state and before.distance_to(after) > 3.0 and before.y < -20.0:
+		_quip(["mind the gap"])  # fell out of the map
 	if not have_state or before.distance_to(after) > 3.0:  # first spawn or respawn
 		have_state = true
 		prev_pos = after
@@ -1130,7 +1245,7 @@ func _player(id: int) -> Dictionary:
 
 func _color_for(id: int) -> Color:
 	var team: int = roster[id][0] if roster.has(id) else 0
-	if team > 0:
+	if team == 1 or team == 2:
 		return MapDraw.TEAM_COLORS[team - 1]
 	# hues from purple through red to yellow, so nobody matches the cyan map lines
 	return Color.from_hsv(fmod(0.78 + fmod(id * 0.381966, 1.0) * 0.4, 1.0), 0.8, 1.0)
@@ -1220,8 +1335,12 @@ func _refresh_scores() -> void:
 		return roster[a][1] > roster[c][1])
 	for id: int in ids:
 		var r: Array = roster[id]
-		var color: Color = cyan if r[0] == 0 else MapDraw.TEAM_COLORS[r[0] - 1]
-		_label(score_grid, 18, color).text = ("> " if id == my_id else "") + str(names.get(id, "?"))
+		var color: Color = cyan
+		if r[0] == 1 or r[0] == 2:
+			color = MapDraw.TEAM_COLORS[r[0] - 1]
+		elif r[0] == 3:
+			color = Color(0.5, 0.5, 0.55)
+		_label(score_grid, 18, color).text = ("> " if id == my_id else "") + str(names.get(id, "?")) + ("  (watching)" if r[0] == 3 else "")
 		_label(score_grid, 18, color).text = str(frags.get(id, r[1]))
 		_label(score_grid, 18, color).text = str(r[2])
 		_label(score_grid, 18, color).text = str(r[3])
@@ -1260,6 +1379,17 @@ func _unhandled_input(e: InputEvent) -> void:
 		var want: int = e.physical_keycode - KEY_1
 		if want == 0 or ammo[want] > 0:
 			weapon = want
+	elif e is InputEventKey and e.pressed and not e.echo and not chatting and e.physical_keycode == Settings.keys["watch"]:
+		udp.put_packet(PackedByteArray([9, 0 if spectating else 1]))  # ask the server to let us watch, or play
+	elif e is InputEventKey and e.pressed and not e.echo and not chatting and not spectating and e.physical_keycode == Settings.keys["taunt"]:
+		udp.put_packet(PackedByteArray([8, randi() % TAUNTS.size()]))
+	elif e is InputEventMouseButton and e.pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and spectating:
+		if e.button_index == MOUSE_BUTTON_LEFT:  # follow the next player
+			var ids: Array = players.keys()
+			ids.sort()
+			spec_follow = -1 if ids.is_empty() else ids[(ids.find(spec_follow) + 1) % ids.size()]
+		elif e.button_index == MOUSE_BUTTON_RIGHT:
+			spec_follow = -1
 	elif e is InputEventMouseButton and e.pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var step := 0
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -1284,6 +1414,10 @@ func _buttons() -> int:
 			return Sim.BTN_FWD
 		if shot_path != "":  # stand still, look at the middle of the map, save a picture
 			yaw = atan2(state[0], state[2])
+			if bot_ticks == 100:
+				udp.put_packet(PackedByteArray([8, 1]))  # taunt once, for the test log
+			if bot_ticks == shot_tick - 22:  # a ripple a few metres ahead, so the picture shows one
+				_ripple(Vector3(state[0] - sin(yaw) * 9.0, state[1] - 0.9, state[2] - cos(yaw) * 9.0), 2.0)
 			if bot_ticks == shot_tick:
 				get_viewport().get_texture().get_image().save_png(shot_path)
 				print("saved ", shot_path)
@@ -1330,6 +1464,11 @@ func _physics_process(delta: float) -> void:
 			else:
 				_request_chunk()
 		return
+	if spectating:  # nothing of ours to simulate: one empty input a tick keeps the connection alive
+		seq += 1
+		pending = [[seq, 0.0, 0.0, 0, 0, server_tick - INTERP_TICKS]]
+		_send_inputs()
+		return
 	if not have_state:
 		_send_inputs()  # keeps the connection alive until the first snapshot arrives
 		return
@@ -1350,7 +1489,16 @@ func _physics_process(delta: float) -> void:
 	if prev_pos.distance_to(Vector3(state[0], state[1], state[2])) > 3.0:
 		prev_pos = Vector3(state[0], state[1], state[2])  # teleported: no smoothing across the jump
 		sfx.play("pad", 1.6)
+	if vy_before < -13.0 and state[6] != 0.0:
+		_ripple(Vector3(state[0], state[1] - 0.9, state[2]), 0.6)  # a hard landing shakes the floor
+	if buttons == 0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and match_phase == 0:
+		idle_ticks += 1
+		if idle_ticks == 20 * 60:
+			_quip(["are you still there", "hello", "the arena is this way"])
+	else:
+		idle_ticks = 0
 	if state[4] - vy_before > 9.0:
+		_ripple(Vector3(state[0], state[1] - 0.9, state[2]), 0.4)
 		sfx.play("pad")
 	elif was_ground and buttons & Sim.BTN_JUMP:
 		sfx.play("jump")
@@ -1377,6 +1525,8 @@ func _physics_process(delta: float) -> void:
 			var hit := eye + dir * Sim.ray_world(eye, dir, world, 300.0, step_tick)
 			beams.append([gun, hit, WEAPONS[weapon][2], now, WEAPONS[weapon][3]])
 			sparks.append([hit, now, WEAPONS[weapon][2]])
+			if weapon == W_RAIL:
+				_ripple(hit, 0.7)
 	bot_worst = maxf(bot_worst, pos.distance_to(prev_pos))
 	if bot and bot_ticks % 60 == 0:
 		print("bot t=%ds pos=%.2f,%.2f,%.2f speed=%.1f unacked=%d others=%d biggest_step=%.2f biggest_correction=%.4f" % [bot_ticks / 60, pos.x, pos.y, pos.z, speed, pending.size(), players.size(), bot_worst, bot_fix])
@@ -1511,6 +1661,30 @@ func _fx_draw(now: float) -> void:
 		var d := vel.normalized()
 		fxl.add(head, head - d * 1.2, Color(1.4, 0.7, 0.25))
 		fxl.add(head - d * 1.2, head - d * 6.0, Color(0.45, 0.18, 0.05))
+	marks = marks.filter(func(x: Array) -> bool: return now - x[1] < 10.0)
+	for mk: Array in marks:
+		var f: float = 1.0 - (now - mk[1]) / 10.0
+		var c := Color(0.55 * f, 0.2 * f, 0.05 * f)
+		var at: Vector3 = mk[0]
+		for k in 12:
+			var a0 := k * TAU / 12.0
+			var a1 := (k + 1) * TAU / 12.0
+			fxl.add(at + Vector3(cos(a0), 0, sin(a0)) * 1.3, at + Vector3(cos(a1), 0, sin(a1)) * 1.3, c)
+			if k % 3 == 0:
+				fxl.add(at + Vector3(cos(a0), 0, sin(a0)) * 0.3, at + Vector3(cos(a0), 0, sin(a0)) * 1.0, c)
+	debris = debris.filter(func(x: Array) -> bool: return now - x[3] < 3.5)
+	for db: Array in debris:
+		var t: float = now - db[3]
+		var start: Vector3 = db[0]
+		var v: Vector3 = db[1]
+		var p := start + v * t + Vector3(0, -0.5 * Sim.GRAVITY * t * t, 0)
+		if p.y < start.y - 0.85:  # it has landed: lie where it fell
+			var land := (v.y + sqrt(v.y * v.y + 2.0 * Sim.GRAVITY * 0.85)) / Sim.GRAVITY
+			p = start + v * land + Vector3(0, -0.5 * Sim.GRAVITY * land * land, 0)
+		var f := clampf(1.0 - t / 3.5, 0.0, 1.0)
+		var bc: Color = db[2]
+		var along: Vector3 = db[4]
+		fxl.add(p - along * 0.22, p + along * 0.22, Color(bc.r * f, bc.g * f, bc.b * f))
 	fxl.commit(fx_mesh)
 
 
@@ -1568,6 +1742,21 @@ func _terminals_update(now: float) -> Array:
 		grid.visible = not blackout
 		var em: ShaderMaterial = edges.material_override
 		em.set_shader_parameter("brightness", 0.06 if blackout else 1.0)
+		# ripples of light through the floor and walls, and the disco ball's colours
+		var centres := PackedColorArray()
+		var powers := PackedFloat32Array()
+		for r: Array in ripples:
+			var c: Vector3 = r[0]
+			centres.append(Color(c.x, c.y, c.z, r[1]))
+			powers.append(r[2])
+		var party := disco_state == 2
+		var hue := Color.from_hsv(fmod(now * 0.35, 1.0), 0.7, 1.0) if party else Color.WHITE
+		for mat: ShaderMaterial in [em, grid.material_override]:
+			mat.set_shader_parameter("ripples", centres)
+			mat.set_shader_parameter("ripple_power", powers)
+			mat.set_shader_parameter("ripple_now", now)
+			mat.set_shader_parameter("ripple_gain", 0.0 if blackout else 1.0)
+			mat.set_shader_parameter("tint", Vector3(hue.r, hue.g, hue.b))
 	return [reveal_owner]
 
 
@@ -1587,7 +1776,7 @@ func _match_line() -> String:
 	if match_mode == 0:
 		return "FREE FOR ALL%s%s" % [time, "" if frag_limit == 0 else "   first to %d" % frag_limit]
 	var mine: int = roster[my_id][0] if roster.has(my_id) else 0
-	var you := "" if mine == 0 else "   you are %s" % MapDraw.TEAM_NAMES[mine - 1]
+	var you := "   you are %s" % MapDraw.TEAM_NAMES[mine - 1] if mine == 1 or mine == 2 else ""
 	return "%s   RED %d - %d BLUE%s%s" % ["CAPTURE THE FLAG" if match_mode == 2 else "TEAM DEATHMATCH", team_score[0], team_score[1], time, you]
 
 
@@ -1626,24 +1815,148 @@ func _match_update(now: float) -> void:
 					text += "    press %d for %s   (%d vote%s)\n" % [i + 1, ballot[i][0], ballot[i][1], "" if ballot[i][1] == 1 else "s"]
 			score_title.text = text + "\nNext match in %d\n" % match_left
 	score_panel.visible = show
+	if now - board_at > 0.25:
+		board_at = now
+		_boards_update(now)
+	for bn in board_nodes:  # a headline makes the boards pulse
+		var bm: ShaderMaterial = bn.material_override
+		bm.set_shader_parameter("brightness", 1.0 + 0.5 * sin(now * 10.0) if now < banner_until else 1.0)
+
+
+func _banner(text: String, seconds: float) -> void:
+	banner = text
+	banner_until = _now() + seconds
+
+
+## Starts a ring of light running through the map's lines from a point.
+func _ripple(at: Vector3, strength: float) -> void:
+	ripples[ripple_next] = [at, _now(), strength]
+	ripple_next = (ripple_next + 1) % ripples.size()
+
+
+## One of the announcer's dry remarks, if they are switched on and it has not just made one.
+func _quip(lines: Array) -> void:
+	if Settings.chatter and _now() - quip_time > 8.0:
+		quip_time = _now()
+		announcer.say(lines[randi() % lines.size()])
+
+
+func _set_spectating(on: bool) -> void:
+	spectating = on
+	spec_follow = -1
+	spec_pos = cam.position
+	pending.clear()
+	_trail_clear(my_trail)
+	if not on:
+		have_state = false  # wait for the server to tell us where we spawned
+		announcer.say("fight")
+
+
+## The three lines shown on the scoreboard walls.
+func _board_lines(now: float) -> Array:
+	var top := ""
+	if match_mode != 0:
+		top = "RED %d - %d BLUE" % [team_score[0], team_score[1]]
+	else:
+		var best := -1
+		for id: int in roster:
+			if roster[id][0] != 3 and (best < 0 or frags.get(id, 0) > frags.get(best, 0)):
+				best = id
+		top = "NO ONE YET" if best < 0 else "1ST %s %d" % [_nick(best), frags.get(best, 0)]
+	var mid := map_name
+	if feed.size() > 0 and now - feed[-1][1] < 8.0:
+		mid = str(feed[-1][0])
+		var tag := mid.find("#")
+		while tag >= 0:  # drop the #12345678 key tags to save room
+			var stop := tag + 1
+			while stop < mid.length() and mid[stop] != " " and mid[stop] != ":":
+				stop += 1
+			mid = mid.substr(0, tag) + mid.substr(stop)
+			tag = mid.find("#")
+	var low := _clock(match_left) if match_left > 0 else "PHOSPHOR"
+	if now < banner_until:
+		low = banner
+	elif match_phase == 1:
+		low = "MATCH OVER"
+	elif disco_state == 2:
+		low = "DISCO! %d" % disco_left
+	elif pizza_state == 2:
+		low = "%s HAS THE PIZZA" % _nick(pizza_who)
+	return [VectorFont.clean(top, 22), VectorFont.clean(mid, 26), VectorFont.clean(low, 22)]
+
+
+func _boards_update(now: float) -> void:
+	var boards: Array = world["boards"]
+	if boards.is_empty():
+		return
+	var lines := _board_lines(now)
+	var key := "|".join(lines)
+	if key == board_shown:
+		return
+	board_shown = key
+	var colours := [Color(0.6, 1.0, 1.0), Color(1.0, 0.8, 0.2), Color(1.0, 0.3, 0.25)]
+	for i in boards.size():
+		var bd: Array = boards[i]
+		var n: Vector3 = [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD][bd[1]]  # the way the board faces
+		var right := (-n).cross(Vector3.UP)  # so the text reads left to right for someone facing it
+		var h: float = bd[2]
+		var l := Lines.new()
+		for row in 3:
+			var size := h if row != 1 else h * 0.75
+			VectorFont.write(l, lines[row], bd[0] + n * 0.08 + Vector3.UP * ((1 - row) * h * 1.6 - size * 0.5), right, Vector3.UP, size, colours[row])
+		l.commit(board_nodes[i].mesh)
+
+
+## Camera while watching: fly freely, or ride behind a player.
+func _spectate_camera(delta: float) -> void:
+	if spec_follow >= 0 and players.has(spec_follow):
+		var node: MeshInstance3D = players[spec_follow]["node"]
+		var back := Vector3(sin(yaw) * cos(pitch), -sin(pitch), cos(yaw) * cos(pitch))
+		cam.position = node.position + Vector3(0, 0.6, 0) + back * 4.5
+		spec_pos = cam.position
+	else:
+		spec_follow = -1
+		var fwd := Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
+		var side := Vector3(cos(yaw), 0, -sin(yaw))
+		var move := Vector3.ZERO
+		if not chatting:
+			if Settings.down("forward"): move += fwd
+			if Settings.down("back"): move -= fwd
+			if Settings.down("right"): move += side
+			if Settings.down("left"): move -= side
+			if Settings.down("jump"): move += Vector3.UP
+		if move.length() > 0.0:
+			spec_pos += move.normalized() * 14.0 * delta
+		cam.position = spec_pos
+	cam.rotation = Vector3(pitch, yaw, 0)
 
 
 func _process(delta: float) -> void:
+	var hurry := 1.0
+	if disco_state == 2:
+		hurry = 1.3
+	elif match_phase == 0 and match_left > 0 and match_left <= 60:
+		hurry = 1.18  # the last minute
+	music.update(mode == PLAYING, hurry)
 	if mode != PLAYING:
 		return
 	var now := _now()
 	var cur := Vector3(state[0], state[1], state[2])
-	cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0)
-	cam.rotation = Vector3(pitch, yaw, 0)
-	var hs := Vector2(state[3], state[5]).length()
+	if spectating:
+		_spectate_camera(delta)
+	else:
+		cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0)
+		cam.rotation = Vector3(pitch, yaw, 0)
+	var hs := 0.0 if spectating else Vector2(state[3], state[5]).length()
 	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0), minf(1.0, delta * 5.0))  # widens with speed
 	MapDraw.place_movers(map_root, world, base_tick + (seq - base_ack) - 1.0 + Engine.get_physics_interpolation_fraction())
 	_match_update(now)
 	stars.position = cam.position
 	recoil = maxf(0.0, recoil - delta * 0.7)
 	for w in guns.size():
-		guns[w].visible = w == weapon
+		guns[w].visible = w == weapon and not spectating
 		guns[w].position = Vector3(0.3, -0.27, -0.42 + recoil)
+		guns[w].rotation.z = (1.0 - (gun_spin_until - now) / 0.8) * TAU * 2.0 if now < gun_spin_until else 0.0  # a taunt twirls it
 	if weapon != shown_weapon:
 		shown_weapon = weapon
 		sfx.play("switch")
@@ -1680,29 +1993,60 @@ func _process(delta: float) -> void:
 		node.visible = true
 		node.position = pos
 		node.rotation.y = lerp_angle(a[3], b[3], t)
+		var spin: float = pl.get("spin", -10.0)
+		if now < spin:  # taunting: a quick double pirouette
+			node.rotation.y += (1.0 - (spin - now) / 0.8) * TAU * 2.0
 		pl["glow"] = _glow_step(pl["glow"], speed, delta)
-		if (reveal_owner >= 0 and reveal_owner != id) or _carries_flag(id):
+		if (reveal_owner >= 0 and reveal_owner != id) or _carries_flag(id) or disco_state == 2:
 			pl["glow"] = 1.0
 		var mat: ShaderMaterial = pl["mat"]
+		if disco_state == 2:  # everyone cycles through the rainbow, each a little out of step
+			var dc := Color.from_hsv(fmod(now * 0.8 + id * 0.23, 1.0), 0.9, 1.0)
+			mat.set_shader_parameter("tint", Vector3(dc.r, dc.g, dc.b))
+		elif disco_was:
+			var oc: Color = pl["color"]
+			mat.set_shader_parameter("tint", Vector3(oc.r, oc.g, oc.b))
 		mat.set_shader_parameter("brightness", lerpf(DIM, 1.5, pl["glow"]))
 		var tr: Trail = pl["trail"]
 		_trail_add(tr, pos, speed, now)
 		tr.mat.set_shader_parameter("now", now)
 
+	if bot_watch and have_state and not spectating and watch_time == 0.0:
+		watch_time = 0.001
+		udp.put_packet(PackedByteArray([9, 1]))
+	elif bot_watch and spectating:
+		watch_time += delta
+		if watch_time > 3.0 and spec_follow < 0 and players.size() > 0:
+			spec_follow = players.keys()[0]
+			pitch = -0.25
+		if watch_time > 6.0 and shot_path != "":
+			get_viewport().get_texture().get_image().save_png(shot_path)
+			print("saved ", shot_path, " while watching; following ", spec_follow, " of ", players.size())
+			shot_path = ""
+			udp.put_packet(PackedByteArray([9, 0]))  # and join the game again
+	disco_was = disco_state == 2
+	if disco_state == 2:
+		my_glow = 1.0
+	disco_node.rotation.y += delta * 2.5
 	my_trail.mat.set_shader_parameter("now", now)
 	_fx_draw(now)
 
 	hud_speed.text = "SPEED %3d" % int(round(hs * 32.0))  # shown in classic Quake units
 	var bars := int(round(my_glow * 10.0))
 	hud_glow.text = "GLOW " + "#".repeat(bars) + "-".repeat(10 - bars)
-	hud_info.text = "%s  -  %d online\n%s" % [map_name, players.size() + 1, _match_line()]
-	var roster := ""
+	hud_info.text = "%s  -  %d online\n%s" % [map_name, names.size(), _match_line()]
+	cross.visible = not spectating
+	if spectating:
+		hud_speed.text = ""
+		hud_glow.text = ""
+		hud_prompt.text = "WATCHING  -  %s joins the game  -  click: follow a player, right click: fly free" % Settings.key_name("watch")
+	var listing := ""
 	for id: int in names:
-		roster += "%s%s  %d\n" % ["> " if id == my_id else "", names[id], frags.get(id, 0)]
+		listing += "%s%s  %d\n" % ["> " if id == my_id else "", names[id], frags.get(id, 0)]
 	var count := "" if weapon == 0 else " %d" % ammo[weapon]
 	if weapon == W_PIZZA:
 		count = "  ARMED - FIRE TO OPEN" if pizza_arm == 0 else "  ARMING %d" % pizza_arm
-	hud_status.text = "%s%s   HP %d" % [WEAPONS[weapon][0], count, health]
+	hud_status.text = "SPECTATING" if spectating else "%s%s   HP %d" % [WEAPONS[weapon][0], count, health]
 	pizza_flash = maxf(0.0, pizza_flash - delta * 0.65)
 	if shot_path != "" and shot_tick == -2 and match_phase == 1 and match_left <= 9 and ballot.size() > 0:  # test hook: picture of the intermission
 		shot_tick = 0
@@ -1725,6 +2069,6 @@ func _process(delta: float) -> void:
 			lines += str(item[0]) + "\n"
 	hud_feed.text = lines
 	hud_center.text = death_msg if now - death_time < 2.0 else ""
-	hud_roster.text = roster
+	hud_roster.text = listing
 	leave_btn.visible = Input.mouse_mode != Input.MOUSE_MODE_CAPTURED
 	settings_btn.visible = leave_btn.visible

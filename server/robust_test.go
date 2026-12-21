@@ -42,6 +42,9 @@ func TestGarbagePackets(t *testing.T) {
 	}
 	c := srv.clients[known.String()]
 	if c == nil {
+		c = srv.specs[known.String()] // a random packet may have asked to spectate
+	}
+	if c == nil {
 		t.Fatal("known player vanished")
 	}
 	for a := 0; a < 3; a++ {
@@ -49,8 +52,8 @@ func TestGarbagePackets(t *testing.T) {
 			t.Fatalf("garbage input broke the player's position: %+v", c.st)
 		}
 	}
-	if len(srv.clients) != 1 {
-		t.Fatalf("garbage created players: %d", len(srv.clients))
+	if len(srv.clients)+len(srv.specs) != 1 {
+		t.Fatalf("garbage created players: %d", len(srv.clients)+len(srv.specs))
 	}
 }
 

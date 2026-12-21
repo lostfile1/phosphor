@@ -36,6 +36,12 @@ class SettingsPanel extends PanelContainer:
 			Settings.apply_audio())
 		_slider(box, "Announcer", 0, 1, 0.05, Settings.voice, func(v: float) -> void: Settings.voice = v)
 		_slider(box, "Sound effects", 0, 1, 0.05, Settings.effects, func(v: float) -> void: Settings.effects = v)
+		_slider(box, "Music", 0, 1, 0.05, Settings.music, func(v: float) -> void: Settings.music = v)
+		var quips := CheckBox.new()
+		quips.text = "Announcer makes remarks about how you are doing"
+		quips.button_pressed = Settings.chatter
+		quips.toggled.connect(func(on: bool) -> void: Settings.chatter = on)
+		box.add_child(quips)
 		var inv := CheckBox.new()
 		inv.text = "Invert mouse up and down"
 		inv.button_pressed = Settings.invert_y

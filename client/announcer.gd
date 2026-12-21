@@ -52,7 +52,7 @@ const COMBOS := {
 const DICT := {
 	"fight": "F AY T", "excellent": "EH K S AX L AX N T", "impressive": "IH M P R EH S IH V",
 	"you": "Y UW", "have": "HH AE V", "has": "HH AE Z", "taken": "T EY K AX N", "lost": "L AO S T",
-	"the": "DH AX", "lead": "L IY D", "is": "IH Z", "on": "AO N", "a": "AX", "killing": "K IH L IH NG",
+	"the": "DH AX", "lead": "L IY D", "on": "AO N", "a": "AX", "killing": "K IH L IH NG",
 	"spree": "S P R IY", "entered": "EH N T ER D", "arena": "AX R IY N AX", "welcome": "W EH L K AH M",
 	"to": "T UW", "phosphor": "F AA S F ER", "left": "L EH F T", "tied": "T AY D", "for": "F AO R",
 	"fragged": "F R AE G D", "by": "B AY", "rampage": "R AE M P EY JH", "unstoppable": "AH N S T AA P AX B AX L",
@@ -67,6 +67,14 @@ const DICT := {
 	"red": "R EH D", "blue": "B L UW", "flag": "F L AE G", "dropped": "D R AA P T", "returned": "R IH T ER N D",
 	"captured": "K AE P CH ER D", "team": "T IY M", "scores": "S K AO R Z", "wins": "W IH N Z", "match": "M AE CH",
 	"draw": "D R AO", "minute": "M IH N IH T", "remaining": "R IH M EY N IH NG",
+	"that": "DH AE T", "was": "W AH Z", "nicely": "N AY S L IY", "done": "D AH N", "user": "Y UW Z ER",
+	"error": "EH R ER", "try": "T R AY", "moving": "M UW V IH NG", "considered": "K AX N S IH D ER D",
+	"dodging": "D AA JH IH NG", "are": "AA R", "still": "S T IH L", "there": "DH EH R", "this": "DH IH S",
+	"way": "W EY", "hello": "HH AX L OW", "mind": "M AY N D", "gap": "G AE P", "first": "F ER S T",
+	"blood": "B L AH D", "well": "W EH L", "too": "T UW", "slow": "S L OW", "catch": "K AE CH", "me": "M IY",
+	"boring": "B AO R IH NG", "disco": "D IH S K OW", "ball": "B AO L", "says": "S EH Z", "missed": "M IH S T",
+	"again": "AX G EH N", "ouch": "AW CH", "nice": "N AY S", "watching": "W AA CH IH NG", "now": "N AW",
+	"over": "OW V ER", "here": "HH IH R", "is": "IH Z",
 	"player": "P L EY ER", "bot": "B AA T", "ready": "R EH D IY", "go": "G OW",
 }
 const DIGITS := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]

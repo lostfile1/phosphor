@@ -48,6 +48,7 @@ static func empty_world() -> Dictionary:
 		"name": "Unnamed", "boxes": PackedFloat64Array(), "pads": PackedFloat64Array(),
 		"ramps": PackedFloat64Array(), "teles": PackedFloat64Array(), "movers": PackedFloat64Array(),
 		"spawns": [], "items": [], "terminals": [], "flags": [null, null],
+		"boards": [],  # scoreboard walls: [position, facing (as RAMP_DIRS), letter height]
 	}
 
 
@@ -107,6 +108,10 @@ static func parse_map(text: String) -> Dictionary:
 			"terminal":
 				if f.size() >= 5 and TERM_EFFECTS.has(f[4]) and w["terminals"].size() < 8:
 					w["terminals"].append([Vector3(v[0], v[1], v[2]), TERM_EFFECTS.find(f[4])])
+			"board":
+				if f.size() >= 5 and RAMP_DIRS.has(f[4]) and w["boards"].size() < 8:
+					var h := v[4] if v.size() >= 5 and v[4] >= 0.3 and v[4] <= 20.0 else 1.6
+					w["boards"].append([Vector3(v[0], v[1], v[2]), RAMP_DIRS.find(f[4]), h])
 			"flag":
 				if f.size() >= 5 and TEAMS.has(f[1]):
 					w["flags"][TEAMS.find(f[1])] = Vector3(v[0], v[1], v[2])

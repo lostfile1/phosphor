@@ -22,6 +22,12 @@ What is in this build:
 - Chat, a scoreboard, a settings menu with key bindings, and a server list
 - Ramps, teleporters and moving platforms
 - Admin tools: kick, ban, change map and more, from the server or from chat
+- A living arena: rings of light ripple through the floor from explosions and
+  hard landings, scoreboard walls show the leader and the latest frag in giant
+  vector letters, rockets leave scorch rings and fragged players leave debris
+- A disco ball, taunts, a spectator mode, generated chip-tune music, and an
+  announcer with a few dry remarks
+- Four maps: Test Arena, Crossfire, Towers and Pipeline
 - An in-game map editor
 
 ## Run it
@@ -45,7 +51,8 @@ Server options:
     -players 16            player slots
     -bots 0                fill the server with bots up to this many players
     -botskill 3            1 (easy) to 5 (hard)
-    -pizza 300             average seconds between Pizza Box appearances; 0 = never
+    -pizza 300             average seconds before the Pizza Box appears (once a match at most); 0 = never
+    -disco 240             average seconds between disco ball appearances; 0 = never
     -name "My server"      name in the server list
     -master host:27950     master server to appear on
     -admins fp1,fp2        key fingerprints allowed to use /commands in chat
@@ -101,9 +108,14 @@ safer.
 
 WASD move, mouse aim, left click fire, 1-4 or mouse wheel to switch weapons,
 Space jump (hold it to keep hopping), E breaches a terminal, T or Enter chats,
-Tab shows the scoreboard, Esc frees the mouse (and shows Disconnect and Settings).
+Tab shows the scoreboard, G taunts, F2 switches between playing and watching,
+Esc frees the mouse (and shows Disconnect and Settings).
 Movement, chat and scoreboard keys, mouse sensitivity, field of view and volumes
 are in Settings, in the menu or in game.
+
+While watching (F2) you fly with the movement keys; click to ride behind the
+next player, right click to fly free again. Spectators can chat and vote but
+cannot be seen or hit. Up to 8 can watch.
 
 ## Weapons and pickups
 
@@ -119,8 +131,9 @@ The numbers are in `server/combat.go` (`weapons` and `itemRules`).
 
 ## The Pizza Box
 
-Very rarely a Pizza Box appears at a random spawn point, under a tall beacon
-line, and everyone is told. It waits 45 seconds, then vanishes.
+Rarely, and at most once a match, a Pizza Box appears at a random spawn point,
+under a tall beacon line, and everyone is told. It waits 45 seconds, then
+vanishes.
 
 - Walk over it to take it. Every player gets a banner and the announcer says
   who has it.
@@ -128,12 +141,20 @@ line, and everyone is told. It waits 45 seconds, then vanishes.
   chance: frag the holder and they drop the box where they fell.
 - Once armed, fire (it is weapon 4) to open it. Every other player is fragged
   at once, the screen flashes bright yellow, and the announcer says "it's
-  pizza time". The holder gets a frag for each player.
+  pizza time". It is worth 3 frags however many players it wipes out, so it
+  makes a moment without deciding the match.
 
 How rare it is: the server's `-pizza` option is the average number of seconds
-between appearances (default 300, so about once every five minutes; 0 turns it
-off). Use `-pizza 5` to try it out. The arming and waiting times are at the
-bottom of `server/combat.go`.
+into a match before it appears (default 300; with ten-minute matches most
+matches see it once, some never; 0 turns it off). Use `-pizza 5` to try it
+out. The arming and waiting times and the frag value are in `server/combat.go`.
+
+## The disco ball
+
+The Pizza Box's harmless cousin. Now and then (`-disco`, default every four
+minutes or so) a disco ball appears at a spawn point. Touch it and for 15
+seconds every player glows at full brightness in cycling colours, the arena's
+lines change colour, the music speeds up and nobody can hide. It hurts no one.
 
 ## Terminals
 
@@ -149,6 +170,23 @@ restored":
 - lowgrav: low gravity for the whole arena
 
 Timings are at the bottom of `server/combat.go`.
+
+## The living arena
+
+- Ripples: explosions, railgun hits, jump pads, hard landings, frags and pizza
+  time send a ring of light running through the map's lines. It is done in the
+  line shader (`client/lines.gd`), so it costs nothing per line.
+- Scoreboard walls: a map line `board x y z facing size` hangs three rows of
+  vector text on a wall: the leader (or team scores), the latest frag, and the
+  clock, which gives way to headlines such as PIZZA TIME! and TERMINAL BREACH.
+  The letters are a stroke font in `client/vector_font.gd`.
+- Scorch rings mark where rockets hit the floor for ten seconds, and fragged
+  players scatter pieces that lie about for a few.
+- Taunt (G): your wireframe pirouettes and the announcer says your line.
+- Music: `client/music.gd` composes a chip-tune loop when the game starts, in
+  the same style as the sound effects. It speeds up for the last minute.
+- The announcer makes the odd dry remark: when you frag yourself, keep dying,
+  stand still for too long, or fall out of the map. Switch it off in Settings.
 
 ## Login
 
@@ -192,7 +230,8 @@ Press "Map editor" in the menu.
 
 - 1-9 and 0 pick a tool: block, jump pad, spawn, health, rockets, railgun, delete,
   terminal, ramp, teleporter. Q and E step through all tools, which reaches the
-  last two: moving platform and flag.
+  last three: moving platform, flag and scoreboard (aim at a wall and click; it
+  faces you, and the wheel sets the letter size).
 - Ramps take two clicks like blocks and rise the way you are facing on the second
   click. Teleporters take two clicks: where players step in, then where they come
   out. Platforms take two clicks for their footprint; the wheel sets how far they
@@ -218,6 +257,7 @@ players never install maps:
     tele  minx miny minz  sizex sizey sizez  x y z      teleporter pad and where it sends you
     mover minx miny minz  sizex sizey sizez  dx dy dz  seconds   platform gliding by dx dy dz and back (16 max)
     flag  red|blue x y z                                flag base for capture the flag
+    board x y z facing [size]                           scoreboard wall facing +x, -x, +z or -z (8 max)
 
 Keep walls and floors at least 1 unit thick. Every size must be greater than
 zero, everything must sit within 4096 units of the origin, and a map file may
@@ -246,7 +286,8 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
   `client/lines.gd` draws every line: a shader turns each one into a glowing
   beam of constant screen width. `client/map_draw.gd` draws maps, pickups,
   terminals and flags, `client/editor.gd` is the editor, `client/announcer.gd`
-  the voice, `client/sfx.gd` the sound effects, `client/settings.gd` and
+  the voice, `client/sfx.gd` the sound effects, `client/music.gd` the music,
+  `client/vector_font.gd` the scoreboard lettering, `client/settings.gd` and
   `client/panels.gd` the settings and server list.
 - `server/robust_test.go` holds the stress tests: random garbage packets,
   hostile view angles, broken maps, snapshot size, and a 45-minute unattended
@@ -255,3 +296,7 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
   teleporters and platforms), login, client prediction, combat, pickups,
   terminals, the Pizza Box, matches, teams and flags, bots, chat and admin
   commands, and the server list.
+
+## License
+
+MIT. See `LICENSE`.

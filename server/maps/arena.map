@@ -8,6 +8,7 @@
 #   tele  minx miny minz  sizex sizey sizez  x y z      teleporter pad and where it sends you
 #   mover minx miny minz  sizex sizey sizez  dx dy dz  seconds   platform that glides by dx dy dz and back
 #   flag  red|blue x y z                                flag base for capture the flag
+#   board x y z facing [size]                           scoreboard wall facing +x, -x, +z or -z; size is letter height
 name Test Arena
 
 # floor and outer walls
@@ -88,3 +89,7 @@ terminal 0 6 3 lowgrav
 # flag bases (capture the flag)
 flag red -25 0 -12
 flag blue 25 0 12
+
+# scoreboards on the north and south walls
+board 0 5 -29.95 +z 1.4
+board 0 5 29.95 -z 1.4

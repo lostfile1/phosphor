@@ -6,10 +6,12 @@ const BASE_SENS := 0.0022  # radians per pixel of mouse movement at sensitivity 
 const ACTIONS := [
 	["forward", "Move forward"], ["back", "Move back"], ["left", "Strafe left"], ["right", "Strafe right"],
 	["jump", "Jump"], ["use", "Breach terminal"], ["chat", "Chat"], ["scores", "Scoreboard"],
+	["taunt", "Taunt"], ["watch", "Spectate / join"],
 ]
 const DEFAULT_KEYS := {
 	"forward": KEY_W, "back": KEY_S, "left": KEY_A, "right": KEY_D,
 	"jump": KEY_SPACE, "use": KEY_E, "chat": KEY_T, "scores": KEY_TAB,
+	"taunt": KEY_G, "watch": KEY_F2,
 }
 
 static var sens := 1.0
@@ -18,6 +20,8 @@ static var invert_y := false
 static var volume := 0.8
 static var voice := 1.0
 static var effects := 1.0
+static var music := 0.5
+static var chatter := true  # the announcer's dry remarks
 static var nick := "player"
 static var address := "127.0.0.1:27960"
 static var master := "127.0.0.1:27950"
@@ -35,6 +39,8 @@ static func load_file() -> void:
 	volume = clampf(cfg.get_value("audio", "volume", volume), 0.0, 1.0)
 	voice = clampf(cfg.get_value("audio", "voice", voice), 0.0, 1.0)
 	effects = clampf(cfg.get_value("audio", "effects", effects), 0.0, 1.0)
+	music = clampf(cfg.get_value("audio", "music", music), 0.0, 1.0)
+	chatter = cfg.get_value("audio", "announcer_remarks", chatter)
 	nick = str(cfg.get_value("player", "nickname", nick))
 	address = str(cfg.get_value("player", "last_server", address))
 	master = str(cfg.get_value("player", "master_server", master))
@@ -51,6 +57,8 @@ static func save_file() -> void:
 	cfg.set_value("audio", "volume", volume)
 	cfg.set_value("audio", "voice", voice)
 	cfg.set_value("audio", "effects", effects)
+	cfg.set_value("audio", "music", music)
+	cfg.set_value("audio", "announcer_remarks", chatter)
 	cfg.set_value("player", "nickname", nick)
 	cfg.set_value("player", "last_server", address)
 	cfg.set_value("player", "master_server", master)

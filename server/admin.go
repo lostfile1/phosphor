@@ -55,9 +55,14 @@ func (s *Server) chat(c *Client, text string) {
 // find looks a player up by id number, or by the start of their name.
 func (s *Server) find(arg string) *Client {
 	if id, err := strconv.Atoi(arg); err == nil {
-		return s.byID(uint8(id))
+		for _, c := range s.everyone() {
+			if int(c.id) == id {
+				return c
+			}
+		}
+		return nil
 	}
-	for _, c := range s.clients {
+	for _, c := range s.everyone() {
 		if strings.HasPrefix(strings.ToLower(c.name), strings.ToLower(arg)) {
 			return c
 		}
@@ -76,16 +81,15 @@ func (s *Server) command(line string) string {
 	case "help":
 		return "commands: status, kick <id or name>, ban <id or name>, unban <fingerprint>, bans, maps, map <name>, next, restart, mode <ffa|tdm|ctf>, bots <n>, say <text>"
 	case "status":
-		list := make([]*Client, 0, len(s.clients))
-		for _, c := range s.clients {
-			list = append(list, c)
-		}
+		list := s.everyone()
 		sort.Slice(list, func(i, j int) bool { return list[i].id < list[j].id })
 		out := fmt.Sprintf("%s: %q, %d players, %d s left", []string{"ffa", "tdm", "ctf"}[s.match.Mode], s.m.Name, len(list), s.secondsLeft())
 		for _, c := range list {
 			who := c.fp
 			if c.bot != nil {
 				who = "bot"
+			} else if s.specs[c.addrKey()] == c {
+				who += " (spectating)"
 			}
 			out += fmt.Sprintf("\n#%d %s frags %d ping %d %s", c.id, c.name, c.frags, int(c.ping), who)
 		}

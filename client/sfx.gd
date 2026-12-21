@@ -121,11 +121,12 @@ static func mix(a: PackedFloat32Array, b: PackedFloat32Array) -> PackedFloat32Ar
 	return out
 
 
-static func to_stream(samples: PackedFloat32Array, loop := false) -> AudioStreamWAV:
+## steps is how coarse the volume is: 7.5 gives the 16 levels of an old sound chip.
+static func to_stream(samples: PackedFloat32Array, loop := false, steps := 7.5) -> AudioStreamWAV:
 	var data := PackedByteArray()
 	data.resize(samples.size() * 2)
 	for i in samples.size():
-		var s: float = round(clampf(samples[i], -1.0, 1.0) * 7.5) / 7.5  # 4-bit volume steps
+		var s: float = round(clampf(samples[i], -1.0, 1.0) * steps) / steps
 		data.encode_s16(i * 2, int(s * 26000.0))
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
