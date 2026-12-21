@@ -12,7 +12,7 @@ package main
 //               viewTick u32, viewFrac u8}   (viewTick: the server tick the player
 //               was seeing other players at, used to judge hits fairly)
 //     4 BYE
-//     5 AUTH    sigLen u16, signature of the challenge
+//     5 AUTH    sigLen u16, signature of the challenge, nameLen u8, name, keyLen u16, public key PEM
 //     6 VOTE    map choice u8 (during the intermission)
 //     7 CHAT    len u8, text
 //   server -> client
@@ -40,13 +40,14 @@ package main
 //                 11 FLAG team u8, what u8 (0 taken, 1 dropped, 2 returned, 3 captured), player u8
 //     4 ROSTER  n u8, n x {id u8, team u8, frags i16, deaths u16, ping u16, nameLen u8, name}
 //     5 FULL
-//     6 CHALLENGE 32 random bytes
+//     6 CHALLENGE 32 bytes to sign
 //     7 DENIED  reason u8 (1 wrong version, 2 bad key, 3 bad signature, 4 banned, 5 kicked)
 //     8 MATCH   mode u8, phase u8, seconds left u16, frag limit u16, capture limit u8,
 //               red score i16, blue score i16, winner u8, n u8, n x {votes u8, nameLen u8, map name}
 
 import (
 	"bufio"
+	crand "crypto/rand"
 	"encoding/binary"
 	"flag"
 	"log"
@@ -61,7 +62,7 @@ import (
 )
 
 const (
-	Proto     = 6
+	Proto     = 7
 	ChunkSize = 1000
 	Timeout   = 6 * time.Second
 
@@ -111,7 +112,7 @@ type Server struct {
 	nextEvent  uint32
 
 	itemBack []uint32 // per map item: tick it comes back, 0 while it is there
-	pending  map[string]*pendingAuth
+	secret   [32]byte // for login challenges, new on every start
 	terms    []termState
 	pizza    pizzaState
 
@@ -139,9 +140,10 @@ func NewServer(port int, m *Map, max int) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{conn: conn, clients: map[string]*Client{}, max: max, pending: map[string]*pendingAuth{},
+	s := &Server{conn: conn, clients: map[string]*Client{}, max: min(max2(max, 1), 250),
 		bans: map[string]string{}, BotSkill: 3, Name: "Phosphor server"}
 	s.match.FragLimit, s.match.CapLimit = 20, 5
+	crand.Read(s.secret[:])
 	s.useMap(m)
 	return s, nil
 }
@@ -280,9 +282,13 @@ func (s *Server) handle(p packet) {
 				Weapon:   d[o+13],
 				ViewTick: float64(binary.LittleEndian.Uint32(d[o+14:])) + float64(d[o+18])/256,
 			}
-			if in.Seq <= c.newest || math.IsNaN(in.Yaw) || math.IsInf(in.Yaw, 0) || math.IsNaN(in.Pitch) {
+			if in.Seq <= c.newest || math.IsNaN(in.Yaw) || math.IsInf(in.Yaw, 0) || math.IsNaN(in.Pitch) || math.IsInf(in.Pitch, 0) {
 				continue
 			}
+			// Never trust angles from the network: a wild pitch would give shots and
+			// rockets a direction that is not a number, and that spreads to everyone they touch.
+			in.Yaw = math.Remainder(in.Yaw, 2*math.Pi)
+			in.Pitch = math.Max(-1.57, math.Min(1.57, in.Pitch))
 			c.newest = in.Seq
 			c.queue = append(c.queue, in)
 		}
@@ -396,7 +402,6 @@ func (s *Server) step() {
 	}
 	s.stepMatch()
 	if s.tick%60 == 0 {
-		s.expirePending()
 		s.manageBots()
 		s.sendRoster()
 	}

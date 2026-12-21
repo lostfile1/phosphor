@@ -9,7 +9,9 @@ package main
 // Protocol (UDP):
 //   game server -> master   'H' port u16, players u8, max u8, mode u8, nameLen u8, name, mapLen u8, map
 //                           (sent every 15 seconds; a server silent for 45 seconds is dropped)
-//   client -> master        'L'
+//   client -> master        'L' followed by zero bytes up to 512 bytes in all. The padding is
+//                           required so the master cannot be used to flood a third party:
+//                           a short request with a forged sender address gets no reply.
 //   master -> client        'L' n u8, n x {ip 4 bytes, port u16, players u8, max u8, mode u8,
 //                                          nameLen u8, name, mapLen u8, map}
 
@@ -26,6 +28,7 @@ const (
 	maxServers = 200
 	maxPerIP   = 8
 	maxReply   = 1300 // bytes; keeps the list in one packet
+	minRequest = 512  // a list request must be at least this long (see the protocol notes)
 )
 
 type entry struct {
@@ -84,7 +87,7 @@ func (m *Master) handle(d []byte, addr *net.UDPAddr, now time.Time) {
 			log.Printf("new server %s", key)
 		}
 		m.servers[key] = &entry{ip: addr.IP.To4(), port: port, info: append([]byte(nil), d[3:]...), seen: now}
-	case len(d) == 1 && d[0] == 'L':
+	case len(d) >= minRequest && d[0] == 'L':
 		list := make([]*entry, 0, len(m.servers))
 		for _, e := range m.servers {
 			list = append(list, e)
@@ -105,7 +108,7 @@ func (m *Master) handle(d []byte, addr *net.UDPAddr, now time.Time) {
 }
 
 func (m *Master) Run() {
-	buf := make([]byte, 512)
+	buf := make([]byte, 2048)
 	for {
 		n, addr, err := m.conn.ReadFromUDP(buf)
 		if err != nil {

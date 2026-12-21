@@ -42,6 +42,8 @@ const (
 	MaxTerms   = 8
 	MaxMovers  = 16
 	LowGravity = 9.0
+	MaxCoord   = 4096   // maps must fit inside this many units of the origin
+	MaxMapSize = 512000 // bytes of map text
 )
 
 type Box struct{ Min, Max [3]float64 }
@@ -120,6 +122,9 @@ type Input struct {
 }
 
 func ParseMap(text string) (*Map, error) {
+	if len(text) > MaxMapSize {
+		return nil, fmt.Errorf("map is too large (%d bytes, the limit is %d)", len(text), MaxMapSize)
+	}
 	m := &Map{Name: "Unnamed", Text: text}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	line := 0
@@ -137,14 +142,23 @@ func ParseMap(text string) (*Map, error) {
 			}
 			out := make([]float64, n)
 			for i := 0; i < n; i++ {
-				if _, err := fmt.Sscanf(f[from+i], "%g", &out[i]); err != nil {
-					return nil, fmt.Errorf("line %d: bad number %q", line, f[from+i])
+				if _, err := fmt.Sscanf(f[from+i], "%g", &out[i]); err != nil || math.IsNaN(out[i]) || math.Abs(out[i]) > MaxCoord {
+					return nil, fmt.Errorf("line %d: bad number %q (must be between -%d and %d)", line, f[from+i], MaxCoord, MaxCoord)
 				}
 			}
 			return out, nil
 		}
 		box := func(v []float64) Box {
 			return Box{[3]float64{v[0], v[1], v[2]}, [3]float64{v[0] + v[3], v[1] + v[4], v[2] + v[5]}}
+		}
+		// sized reads a box (position then size) and insists every size is positive:
+		// a zero or negative size would make a ramp divide by zero or a block that cannot be hit
+		sized := func(n int) ([]float64, error) {
+			v, err := nums(1, n)
+			if err == nil && (v[3] <= 0 || v[4] <= 0 || v[5] <= 0) {
+				err = fmt.Errorf("line %d: %s sizes must be greater than zero", line, f[0])
+			}
+			return v, err
 		}
 		word := func(i int, table map[string]uint8, what string) (uint8, error) {
 			if len(f) <= i {
@@ -162,26 +176,26 @@ func ParseMap(text string) (*Map, error) {
 		case "name":
 			m.Name = strings.TrimSpace(strings.TrimPrefix(s, "name"))
 		case "box":
-			if v, err = nums(1, 6); err == nil {
+			if v, err = sized(6); err == nil {
 				m.Boxes = append(m.Boxes, box(v))
 			}
 		case "pad":
-			if v, err = nums(1, 9); err == nil {
+			if v, err = sized(9); err == nil {
 				m.Pads = append(m.Pads, Pad{box(v), [3]float64{v[6], v[7], v[8]}})
 			}
 		case "ramp":
 			var dir uint8
-			if v, err = nums(1, 6); err == nil {
+			if v, err = sized(6); err == nil {
 				if dir, err = word(7, rampDirs, "direction (+x, -x, +z or -z)"); err == nil {
 					m.Ramps = append(m.Ramps, Ramp{box(v), dir})
 				}
 			}
 		case "tele":
-			if v, err = nums(1, 9); err == nil {
+			if v, err = sized(9); err == nil {
 				m.Teles = append(m.Teles, Tele{box(v), [3]float64{v[6], v[7], v[8]}})
 			}
 		case "mover":
-			if v, err = nums(1, 10); err == nil && len(m.Movers) < MaxMovers {
+			if v, err = sized(10); err == nil && len(m.Movers) < MaxMovers {
 				period := int(math.Round(v[9] * TickRate))
 				if period < 30 {
 					err = fmt.Errorf("line %d: mover time must be at least half a second", line)

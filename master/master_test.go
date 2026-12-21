@@ -11,8 +11,8 @@ func TestMasterList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go m.Run()
-	defer m.conn.Close()
+	stopped := make(chan struct{})
+	go func() { m.Run(); close(stopped) }()
 	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: m.conn.LocalAddr().(*net.UDPAddr).Port})
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +28,8 @@ func TestMasterList(t *testing.T) {
 	beat(27960, 4, "First")                              // an update, not a third server
 	conn.Write([]byte{'H', 1, 2, 3})                     // junk is ignored
 	conn.Write([]byte{'H', 1, 2, 3, 16, 0, 200, 'x', 0}) // lying name length
-	conn.Write([]byte{'L'})
+	conn.Write([]byte{'L'})                              // too short: must be ignored
+	conn.Write(append([]byte{'L'}, make([]byte, 511)...))
 	buf := make([]byte, 2048)
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	n, err := conn.Read(buf)
@@ -43,8 +44,10 @@ func TestMasterList(t *testing.T) {
 	if port := uint16(d[6]) | uint16(d[7])<<8; port != 27961 || d[8] != 9 || string(d[12:18]) != "Second" {
 		t.Fatalf("bad first entry: port %d players %d %q", port, d[8], d[12:18])
 	}
-	// silent servers drop off
-	m.handle([]byte{'L'}, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, time.Now().Add(expiry+time.Second))
+	// silent servers drop off (stop the network loop first so the test can drive the master directly)
+	m.conn.Close()
+	<-stopped
+	m.handle(append([]byte{'L'}, make([]byte, 511)...), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, time.Now().Add(expiry+time.Second))
 	if len(m.servers) != 0 {
 		t.Fatalf("servers should expire, %d left", len(m.servers))
 	}

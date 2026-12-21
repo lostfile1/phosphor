@@ -1,7 +1,7 @@
 package main
 
 // Key-based login. Each player has an RSA key pair made by their client.
-// The server sends a random challenge, the client signs it, and the server
+// The server sends a challenge, the client signs it, and the server
 // checks the signature against the public key. Nobody can pose as another
 // player without that player's private key file. Players are shown as
 // nickname#12345678, where the digits are the start of the key's fingerprint.
@@ -10,7 +10,7 @@ package main
 
 import (
 	"crypto"
-	"crypto/rand"
+	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -22,17 +22,37 @@ import (
 	"time"
 )
 
-const (
-	DenyVersion, DenyKey, DenySignature = 1, 2, 3
-	maxPending                          = 512
-)
+const DenyVersion, DenyKey, DenySignature = 1, 2, 3
 
-type pendingAuth struct {
-	nonce [32]byte
-	pub   *rsa.PublicKey
-	name  string
-	fp    string
-	at    time.Time
+// challenge is the 32 bytes a joining player must sign. It is worked out from
+// the server's secret, the sender's address, their name and key, and the time
+// (in 10-second steps), so the server keeps no record of half-finished logins
+// and cannot be filled up with fake ones.
+func (s *Server) challenge(addr string, name, keyPEM []byte, step int64) []byte {
+	mac := hmac.New(sha256.New, s.secret[:])
+	mac.Write([]byte(addr))
+	mac.Write([]byte{0, byte(len(name))})
+	mac.Write(name)
+	sum := sha256.Sum256(keyPEM)
+	mac.Write(sum[:])
+	binary.Write(mac, binary.LittleEndian, step)
+	return mac.Sum(nil)
+}
+
+// helloFields reads: nameLen u8, name, keyLen u16, public key (PEM)
+func helloFields(d []byte) (name, keyPEM []byte, ok bool) {
+	if len(d) < 1 {
+		return
+	}
+	n := int(d[0])
+	if len(d) < 3+n {
+		return
+	}
+	kl := int(binary.LittleEndian.Uint16(d[1+n:]))
+	if kl > 1200 || len(d) < 3+n+kl {
+		return
+	}
+	return d[1 : 1+n], d[3+n : 3+n+kl], true
 }
 
 func parsePub(pemBytes []byte) (*rsa.PublicKey, string, error) {
@@ -59,7 +79,7 @@ func parsePub(pemBytes []byte) (*rsa.PublicKey, string, error) {
 	return pub, hex.EncodeToString(sum[:]), nil
 }
 
-// hello: proto u8, nameLen u8, name, keyLen u16, public key (PEM)
+// hello: proto u8, then the hello fields. The reply is a challenge to sign.
 func (s *Server) hello(addr *net.UDPAddr, key string, d []byte) {
 	if len(d) < 3 {
 		return
@@ -68,45 +88,44 @@ func (s *Server) hello(addr *net.UDPAddr, key string, d []byte) {
 		s.conn.WriteToUDP([]byte{SDenied, DenyVersion}, addr)
 		return
 	}
-	n := int(d[2])
-	if len(d) < 5+n {
+	name, keyPEM, ok := helloFields(d[2:])
+	if !ok {
 		return
 	}
-	kl := int(binary.LittleEndian.Uint16(d[3+n:]))
-	if len(d) < 5+n+kl {
-		return
-	}
-	pa := s.pending[key]
-	if pa == nil {
-		if len(s.pending) >= maxPending {
-			return
-		}
-		pub, fp, err := parsePub(d[5+n : 5+n+kl])
-		if err != nil {
-			s.conn.WriteToUDP([]byte{SDenied, DenyKey}, addr)
-			return
-		}
-		pa = &pendingAuth{pub: pub, fp: fp, name: cleanName(d[3 : 3+n]), at: time.Now()}
-		rand.Read(pa.nonce[:])
-		s.pending[key] = pa
-	}
-	s.conn.WriteToUDP(append([]byte{SChallenge}, pa.nonce[:]...), addr)
+	nonce := s.challenge(key, name, keyPEM, time.Now().Unix()/10)
+	s.conn.WriteToUDP(append([]byte{SChallenge}, nonce...), addr)
 }
 
-// auth: sigLen u16, signature of sha256(challenge)
+// auth: sigLen u16, signature of sha256(challenge), then the hello fields again
 func (s *Server) auth(addr *net.UDPAddr, key string, d []byte) {
-	pa := s.pending[key]
-	if pa == nil || len(d) < 3 {
+	if len(d) < 3 {
 		return
 	}
 	sl := int(binary.LittleEndian.Uint16(d[1:]))
-	if len(d) < 3+sl {
+	if sl > 600 || len(d) < 3+sl {
 		return
 	}
-	delete(s.pending, key)
-	h := sha256.Sum256(pa.nonce[:])
-	if rsa.VerifyPKCS1v15(pa.pub, crypto.SHA256, h[:], d[3:3+sl]) != nil {
+	name, keyPEM, ok := helloFields(d[3+sl:])
+	if !ok {
+		return
+	}
+	pub, fp, err := parsePub(keyPEM)
+	if err != nil {
+		s.conn.WriteToUDP([]byte{SDenied, DenyKey}, addr)
+		return
+	}
+	// the challenge from this 10-second step or the one before
+	step, good := time.Now().Unix()/10, false
+	for _, st := range []int64{step, step - 1} {
+		h := sha256.Sum256(s.challenge(key, name, keyPEM, st))
+		good = good || rsa.VerifyPKCS1v15(pub, crypto.SHA256, h[:], d[3:3+sl]) == nil
+	}
+	if !good {
 		s.conn.WriteToUDP([]byte{SDenied, DenySignature}, addr)
+		return
+	}
+	if _, banned := s.bans[fp]; banned {
+		s.conn.WriteToUDP([]byte{SDenied, DenyBanned}, addr)
 		return
 	}
 	id, ok := s.freeID()
@@ -117,11 +136,7 @@ func (s *Server) auth(addr *net.UDPAddr, key string, d []byte) {
 		s.conn.WriteToUDP([]byte{SFull}, addr)
 		return
 	}
-	if _, banned := s.bans[pa.fp]; banned {
-		s.conn.WriteToUDP([]byte{SDenied, DenyBanned}, addr)
-		return
-	}
-	c := &Client{id: id, addr: addr, name: pa.name + "#" + pa.fp[:8], fp: pa.fp, credit: 2, heard: time.Now()}
+	c := &Client{id: id, addr: addr, name: cleanName(name) + "#" + fp[:8], fp: fp, credit: 2, heard: time.Now()}
 	s.join(key, c)
 	s.welcome(c)
 	s.sendMatch()
@@ -133,12 +148,4 @@ func (s *Server) welcome(c *Client) {
 	binary.LittleEndian.PutUint16(out[2:], uint16(chunks))
 	binary.LittleEndian.PutUint32(out[4:], uint32(len(s.m.Text)))
 	s.send(c, out)
-}
-
-func (s *Server) expirePending() {
-	for k, pa := range s.pending {
-		if time.Since(pa.at) > 10*time.Second {
-			delete(s.pending, k)
-		}
-	}
 }

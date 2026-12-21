@@ -172,7 +172,9 @@ class ServerBrowser extends PanelContainer:
 		if host == "" or port <= 0 or udp.connect_to_host(host, port) != OK:
 			status.text = "Could not reach that address"
 			return
-		udp.put_packet(PackedByteArray([76]))  # 'L'
+		var ask := PackedByteArray([76])  # 'L', padded: the master ignores short requests (see master/main.go)
+		ask.resize(512)
+		udp.put_packet(ask)
 		asked_at = Time.get_ticks_msec() / 1000.0
 		status.text = "Asking for the list..."
 

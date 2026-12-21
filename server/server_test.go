@@ -127,18 +127,19 @@ func TestNetworkPrediction(t *testing.T) {
 	pub := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 	hello := append([]byte{CHello, Proto, 3}, "bot"...)
 	hello = binary.LittleEndian.AppendUint16(hello, uint16(len(pub)))
-	conn.Write(append(hello, pub...))
+	hello = append(hello, pub...)
+	conn.Write(hello)
 	nonce := waitFor(SChallenge)[1:]
 	// a wrong signature must be refused
-	conn.Write(append([]byte{CAuth, 4, 0}, 1, 2, 3, 4))
+	conn.Write(append([]byte{CAuth, 4, 0, 1, 2, 3, 4}, hello[2:]...))
 	if p := waitFor(SDenied); p[1] != DenySignature {
 		t.Fatal("bad signature was not refused")
 	}
-	conn.Write(append(hello, pub...))
+	conn.Write(hello)
 	nonce = waitFor(SChallenge)[1:]
 	h := sha256.Sum256(nonce)
 	sig, _ := rsa.SignPKCS1v15(nil, priv, crypto.SHA256, h[:])
-	conn.Write(append(binary.LittleEndian.AppendUint16([]byte{CAuth}, uint16(len(sig))), sig...))
+	conn.Write(append(append(binary.LittleEndian.AppendUint16([]byte{CAuth}, uint16(len(sig))), sig...), hello[2:]...))
 	w := waitFor(SWelcome)
 	id := w[1]
 	chunks := int(binary.LittleEndian.Uint16(w[2:]))

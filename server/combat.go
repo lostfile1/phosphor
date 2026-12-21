@@ -280,8 +280,8 @@ func (s *Server) fire(c *Client, in Input) {
 	dist := s.m.rayWorld(eye, dir, 300, s.tick)
 	var hit *Client
 	for _, o := range s.clients {
-		if o == c {
-			continue
+		if o == c || (s.teamMode() && o.team == c.team) {
+			continue // shots pass through team-mates
 		}
 		mn, mx := playerBox(o.posAt(vt))
 		if t := rayBox(eye, dir, mn, mx, dist); t >= 0 {
@@ -332,9 +332,10 @@ func (s *Server) stepRockets() {
 		step := RocketSpeed * Tick
 		dist := s.m.rayWorld(r.pos, dir, step, s.tick)
 		hit := dist < step
+		owner := s.byID(r.owner)
 		for _, c := range s.clients {
-			if c.id == r.owner {
-				continue
+			if c.id == r.owner || (s.teamMode() && owner != nil && c.team == owner.team) {
+				continue // rockets fly past their owner and team-mates
 			}
 			mn, mx := playerBox(c.st.Pos)
 			if t := rayBox(r.pos, dir, mn, mx, dist); t >= 0 {
@@ -353,20 +354,44 @@ func (s *Server) stepRockets() {
 
 // appendWorld adds rockets and recent events to a snapshot.
 func (s *Server) appendWorld(out []byte) []byte {
-	n := min(len(s.rockets), 60)
+	// Keep a snapshot inside one network packet (about 1300 bytes) where possible:
+	// bigger ones get split up on the way and are lost more often. Rockets and
+	// the important events (frags, chat, alerts) always go; shots fill what is left,
+	// newest first.
+	budget := 1300 - len(out) - 80
+	n := min(len(s.rockets), 60, max(8, budget/2/26))
 	out = append(out, uint8(n))
-	for _, r := range s.rockets[:n] {
+	for _, r := range s.rockets[len(s.rockets)-n:] {
 		out = binary.LittleEndian.AppendUint16(out, r.id)
 		out = put3(put3(out, r.pos), r.vel)
 	}
+	budget -= n * 26
 	ev := s.events
-	if len(ev) > 30 {
-		ev = ev[len(ev)-30:]
+	if len(ev) > 60 {
+		ev = ev[len(ev)-60:]
 	}
-	out = append(out, uint8(len(ev)))
-	for _, e := range ev {
-		out = binary.LittleEndian.AppendUint32(out, e.id)
-		out = append(out, e.data...)
+	keep := make([]bool, len(ev))
+	count := 0
+	for i, e := range ev {
+		if e.data[0] != EvShot {
+			keep[i] = true
+			budget -= len(e.data) + 4
+			count++
+		}
+	}
+	for i := len(ev) - 1; i >= 0 && count < 40; i-- {
+		if !keep[i] && budget >= len(ev[i].data)+4 {
+			keep[i] = true
+			budget -= len(ev[i].data) + 4
+			count++
+		}
+	}
+	out = append(out, uint8(count))
+	for i, e := range ev {
+		if keep[i] {
+			out = binary.LittleEndian.AppendUint32(out, e.id)
+			out = append(out, e.data...)
+		}
 	}
 	return out
 }

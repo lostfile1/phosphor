@@ -26,6 +26,7 @@ const STOP_SPEED := 3.1
 const MAX_FALL := 50.0
 const RAMP_STEP := 0.6
 const RAMP_STICK := 0.35
+const MAX_COORD := 4096.0  # maps must fit inside this many units of the origin
 const EPS := 1e-3  # 1 mm of give: positions travel as 32-bit floats and land a hair off
 
 const BTN_FWD := 1
@@ -66,9 +67,19 @@ static func parse_map(text: String) -> Dictionary:
 		var v: Array[float] = []
 		for i in range(first, f.size()):
 			v.append(f[i].to_float())
+		# The server refuses maps with numbers like these; skip them here too so a
+		# broken or hostile map cannot freeze the game.
+		var bad := false
+		for x in v:
+			if is_nan(x) or absf(x) > MAX_COORD:
+				bad = true
 		var b: Array = []
 		if v.size() >= 6:
 			b = [v[0], v[1], v[2], v[0] + v[3], v[1] + v[4], v[2] + v[5]]
+			if f[0] in ["box", "pad", "ramp", "tele", "mover"] and (v[3] <= 0.0 or v[4] <= 0.0 or v[5] <= 0.0):
+				bad = true
+		if bad and f[0] != "name":
+			continue
 		match f[0]:
 			"name":
 				w["name"] = line.substr(4).strip_edges()

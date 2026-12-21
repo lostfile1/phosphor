@@ -14,7 +14,7 @@ const Settings = preload("res://settings.gd")
 const Panels = preload("res://panels.gd")
 const MapEditor = preload("res://editor.gd")
 
-const PROTO := 6
+const PROTO := 7
 const DEFAULT_PORT := 27960
 const EYE := 0.7
 const INTERP_TICKS := 5.0
@@ -693,15 +693,22 @@ func _disconnect(msg: String) -> void:
 
 func _send_hello() -> void:
 	var b := StreamPeerBuffer.new()
-	var n := name_edit.text.strip_edges().to_ascii_buffer()
 	b.put_u8(1)
 	b.put_u8(PROTO)
+	b.put_data(_hello_fields())
+	udp.put_packet(b.data_array)
+
+
+## Our nickname and public key, as the server reads them in HELLO and AUTH.
+func _hello_fields() -> PackedByteArray:
+	var b := StreamPeerBuffer.new()
+	var n := name_edit.text.strip_edges().to_ascii_buffer().slice(0, 16)
 	b.put_u8(n.size())
 	b.put_data(n)
 	var pub := key.save_to_string(true).to_ascii_buffer()
 	b.put_u16(pub.size())
 	b.put_data(pub)
-	udp.put_packet(b.data_array)
+	return b.data_array
 
 
 func _request_chunk() -> void:
@@ -726,6 +733,9 @@ func _poll() -> void:
 					chunk_count = b.get_u16()
 					b.get_u32()
 					loading_serial = b.get_u8()
+					if chunk_count > 512:  # half a megabyte of map text is the server's own limit
+						_disconnect("That server's map is too large to load")
+						return
 					next_chunk = 0
 					map_bytes = PackedByteArray()
 					mode = LOADING
@@ -771,6 +781,7 @@ func _poll() -> void:
 					ab.put_u8(5)
 					ab.put_u16(sig.size())
 					ab.put_data(sig)
+					ab.put_data(_hello_fields())  # the server keeps no record of our hello, so say it again
 					auth_packet = ab.data_array
 					udp.put_packet(auth_packet)
 			7:

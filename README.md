@@ -57,7 +57,8 @@ Everyone freezes, the winner and scores are shown, and players vote for the
 next map with the number keys. The map with the most votes loads after 12
 seconds; clients fetch it automatically.
 
-- Team deathmatch: red against blue, no friendly fire, team frags count.
+- Team deathmatch: red against blue, no friendly fire (shots and rockets pass
+  through team-mates), team frags count.
 - Capture the flag: take the enemy flag from its base and carry it to your own
   base while your own flag is home. A carrier is always fully lit. Fragged
   carriers drop the flag; touch your own dropped flag to send it home, or it
@@ -155,7 +156,8 @@ The first time the client runs it makes a key file (`identity.key` in Godot's
 user data folder for Phosphor). The server checks that you hold that key each
 time you join, so nobody else can show up with your `#12345678` tag. Copy the
 file to keep the same identity on another computer; delete it to get a new one.
-Details are at the top of `server/auth.go`.
+The server keeps no record of half-finished logins, so it cannot be clogged
+with fake ones. Details are at the top of `server/auth.go`.
 
 ## Announcer
 
@@ -217,7 +219,9 @@ players never install maps:
     mover minx miny minz  sizex sizey sizez  dx dy dz  seconds   platform gliding by dx dy dz and back (16 max)
     flag  red|blue x y z                                flag base for capture the flag
 
-Keep walls and floors at least 1 unit thick.
+Keep walls and floors at least 1 unit thick. Every size must be greater than
+zero, everything must sit within 4096 units of the origin, and a map file may
+be at most 512 KB; the server refuses a map that breaks these, with the line number.
 
 ## Code layout
 
@@ -244,6 +248,9 @@ Keep walls and floors at least 1 unit thick.
   terminals and flags, `client/editor.gd` is the editor, `client/announcer.gd`
   the voice, `client/sfx.gd` the sound effects, `client/settings.gd` and
   `client/panels.gd` the settings and server list.
+- `server/robust_test.go` holds the stress tests: random garbage packets,
+  hostile view angles, broken maps, snapshot size, and a 45-minute unattended
+  run across all modes and maps.
 - `go test ./...` in `server/` and `master/` covers movement (including ramps,
   teleporters and platforms), login, client prediction, combat, pickups,
   terminals, the Pizza Box, matches, teams and flags, bots, chat and admin
