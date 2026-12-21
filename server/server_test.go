@@ -160,12 +160,12 @@ func TestNetworkPrediction(t *testing.T) {
 	var st State
 	parse := func(p []byte) (ack uint32, s State, ok bool) {
 		ack = binary.LittleEndian.Uint32(p[5:])
-		base := 13 + int(p[12])    // skip the map serial, ammo and the item mask
+		base := 17 + int(p[16])    // skip the map serial, ammo, power-up timers and the item mask
 		base += 1 + 3*int(p[base]) // and the terminals
 		base += 15 + 28 + 14       // and the pizza box, flags and disco ball
 		n := int(p[base])
 		for i := 0; i < n; i++ {
-			o := base + 1 + i*38
+			o := base + 1 + i*39
 			if p[o] != id {
 				continue
 			}
@@ -1094,10 +1094,15 @@ func TestBotsOnEveryMap(t *testing.T) {
 			}
 		}
 		seen := map[[2]int]bool{} // 4 m squares some bot has stood in
-		falls := 0
+		falls, powers := 0, 0
 		for i := 0; i < 120*TickRate; i++ {
 			srv.clients["human"].st = State{Pos: [3]float64{0, 60, 0}} // parked out of the way
 			srv.step()
+			for _, e := range srv.events {
+				if e.tick == srv.tick && e.data[0] == EvPower {
+					powers++
+				}
+			}
 			for _, c := range srv.clients {
 				if c.bot == nil {
 					continue
@@ -1115,7 +1120,10 @@ func TestBotsOnEveryMap(t *testing.T) {
 			frags += max(c.frags, 0)
 		}
 		area := (hi[0] - lo[0]) * (hi[2] - lo[2]) / 16
-		t.Logf("%-22s 6 bots, 2 minutes: %3d frags, visited %2.0f%% of the floor plan", m.Name, frags, float64(len(seen))/area*100)
+		t.Logf("%-22s 6 bots, 2 minutes: %3d frags, %d power-ups taken, visited %2.0f%% of the floor plan", m.Name, frags, powers, float64(len(seen))/area*100)
+		if powers == 0 {
+			t.Fatalf("%s: no bot picked up a power-up", f)
+		}
 		if falls > 0 {
 			t.Fatalf("%s: a bot left the map %d times", f, falls)
 		}

@@ -206,7 +206,7 @@ func TestSnapshotSize(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		srv.rockets = append(srv.rockets, &Rocket{id: uint16(i)})
 	}
-	body := make([]byte, 16*38+1)
+	body := make([]byte, 16*39+1)
 	out := srv.appendWorld(body)
 	if len(out) > 1300 {
 		t.Fatalf("snapshot body is %d bytes", len(out))

@@ -6,8 +6,10 @@ const Lines = preload("res://lines.gd")
 const EDGE_COLOR := Color(0.3, 0.9, 1.0)
 const GRID_COLOR := Color(0.08, 0.3, 0.4)
 const PAD_COLOR := Color(1.0, 0.8, 0.15)
-const ITEM_COLORS := [Color(1.0, 0.2, 0.2), Color(1.0, 0.5, 0.12), Color(0.3, 1.0, 0.45)]
-const ITEM_NAMES := ["HEALTH", "ROCKETS", "RAILGUN"]
+const ITEM_COLORS := [Color(1.0, 0.2, 0.2), Color(1.0, 0.5, 0.12), Color(0.3, 1.0, 0.45),
+	Color(0.95, 0.2, 1.0), Color(0.25, 0.55, 1.0), Color(0.8, 0.85, 0.95), Color(1.0, 0.45, 0.2)]
+const ITEM_NAMES := ["HEALTH", "ROCKETS", "RAILGUN", "OVERVOLT", "AFTERBURNER", "GHOST", "BURN-IN"]
+const POWER_FIRST := 3  # item kinds from here on are power-ups
 const TERM_LABELS := ["REVEAL", "BLACKOUT", "LOW GRAVITY"]
 const TERM_COLOR := Color(1.0, 0.25, 0.95)
 const PIZZA_COLOR := Color(1.0, 0.85, 0.1)
@@ -77,11 +79,13 @@ static func item_node(kind: int) -> MeshInstance3D:
 			var b := Vector3(cos((k + 1) * PI / 2.0), 0, sin((k + 1) * PI / 2.0)) * 0.14
 			pts.append_array([tip, a + Vector3(0, 0.15, 0), a + Vector3(0, 0.15, 0), a + Vector3(0, -0.3, 0)])
 			pts.append_array([a + Vector3(0, -0.3, 0), b + Vector3(0, -0.3, 0), a + Vector3(0, -0.3, 0), a * 2.2 + Vector3(0, -0.45, 0)])
-	else:
+	elif kind == 2:
 		for k in 4:
 			var a := Vector3(0, cos(k * PI / 2.0), sin(k * PI / 2.0)) * 0.1
 			var b := Vector3(0, cos((k + 1) * PI / 2.0), sin((k + 1) * PI / 2.0)) * 0.1
 			pts.append_array([Vector3(0.6, 0, 0), a, Vector3(-0.6, 0, 0), a, a, b])
+	else:
+		pts = _power_shape(kind)
 	for i in range(0, pts.size(), 2):
 		l.add(pts[i], pts[i + 1], Color.WHITE)
 	return Lines.node(l, Lines.material(4.0, ITEM_COLORS[kind]))
@@ -119,6 +123,40 @@ static func disco_node() -> MeshInstance3D:
 			l.add(Vector3(cos(a) * cos(p0), sin(p0), sin(a) * cos(p0)) * 0.45, Vector3(cos(a) * cos(p1), sin(p1), sin(a) * cos(p1)) * 0.45, w)
 	l.add(Vector3(0, 0.45, 0), Vector3(0, 30.0, 0), Color(0.3, 0.3, 0.3))
 	return Lines.node(l, Lines.material(4.5, Color(0.9, 0.5, 1.0)))
+
+
+## Power-ups: a symbol inside a spinning cage, larger than ordinary pickups.
+static func _power_shape(kind: int) -> Array:
+	var pts: Array = []
+	var zig := func(path: Array) -> void:  # a connected run of points, as line pairs
+		for i in range(1, path.size()):
+			pts.append_array([path[i - 1], path[i]])
+	match kind:
+		3:  # overvolt: a lightning bolt
+			zig.call([Vector3(0.12, 0.5, 0), Vector3(-0.15, 0.05, 0), Vector3(0.1, 0.05, 0), Vector3(-0.12, -0.5, 0)])
+			zig.call([Vector3(0.22, 0.5, 0), Vector3(-0.05, 0.12, 0), Vector3(0.2, 0.12, 0), Vector3(-0.02, -0.38, 0)])
+		4:  # afterburner: three chevrons
+			for k in 3:
+				var y := 0.3 - k * 0.3
+				zig.call([Vector3(-0.35, y - 0.2, 0), Vector3(0, y, 0), Vector3(0.35, y - 0.2, 0)])
+		5:  # ghost: a player outline drawn in broken lines
+			var ring := [Vector3(0.3, 0.05, 0), Vector3(0, 0.05, 0.3), Vector3(-0.3, 0.05, 0), Vector3(0, 0.05, -0.3)]
+			for k in 4:
+				var a: Vector3 = ring[k]
+				var b: Vector3 = ring[(k + 1) % 4]
+				pts.append_array([a, a.lerp(b, 0.4), a.lerp(b, 0.6), b])
+				pts.append_array([Vector3(0, -0.5, 0), Vector3(0, -0.5, 0).lerp(a, 0.5)])
+				pts.append_array([Vector3(0, 0.5, 0).lerp(a, 0.5), Vector3(0, 0.5, 0)])
+		6:  # burn-in: a flame
+			zig.call([Vector3(0, -0.45, 0), Vector3(-0.3, -0.2, 0), Vector3(-0.22, 0.1, 0), Vector3(-0.08, -0.02, 0), Vector3(-0.05, 0.5, 0), Vector3(0.12, 0.15, 0), Vector3(0.22, 0.28, 0), Vector3(0.3, -0.2, 0), Vector3(0, -0.45, 0)])
+			zig.call([Vector3(0, -0.3, 0), Vector3(-0.1, -0.12, 0), Vector3(0.02, 0.1, 0), Vector3(0.1, -0.12, 0), Vector3(0, -0.3, 0)])
+	# the cage: an octahedron
+	var tips := [Vector3(0.62, 0, 0), Vector3(-0.62, 0, 0), Vector3(0, 0, 0.62), Vector3(0, 0, -0.62)]
+	for k in 4:
+		var a: Vector3 = tips[[0, 2, 1, 3][k]]
+		var b: Vector3 = tips[[2, 1, 3, 0][k]]
+		pts.append_array([a, b, a, Vector3(0, 0.75, 0), a, Vector3(0, -0.75, 0)])
+	return pts
 
 
 ## A terminal: a console on a stand with a slanted screen and an aerial.

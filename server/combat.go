@@ -49,6 +49,7 @@ type Rocket struct {
 	owner    uint8
 	pos, vel [3]float64
 	age      int
+	mult     float64 // damage multiplier when it was fired (overvolt)
 }
 
 type Event struct {
@@ -255,6 +256,7 @@ func (s *Server) fire(c *Client, in Input) {
 	if in.Buttons&BtnFire == 0 || c.cool > 0 {
 		return
 	}
+	c.lastShot = s.tick
 	if w == WPizza {
 		c.cool = weapons[w].Cooldown
 		s.pizzaTime(c)
@@ -273,7 +275,7 @@ func (s *Server) fire(c *Client, in Input) {
 
 	if w == WRocket {
 		s.nextRocket++
-		s.rockets = append(s.rockets, &Rocket{id: s.nextRocket, owner: c.id, pos: eye, vel: add([3]float64{}, dir, RocketSpeed)})
+		s.rockets = append(s.rockets, &Rocket{id: s.nextRocket, owner: c.id, pos: eye, vel: add([3]float64{}, dir, RocketSpeed), mult: s.damageMult(c)})
 		s.event(put3(put3([]byte{EvShot, c.id, w}, eye), eye))
 		return
 	}
@@ -292,11 +294,11 @@ func (s *Server) fire(c *Client, in Input) {
 	}
 	s.event(put3(put3([]byte{EvShot, c.id, w}, eye), add(eye, dir, dist)))
 	if hit != nil {
-		s.damage(hit, c, weapons[w].Damage, w)
+		s.damage(hit, c, int(float64(weapons[w].Damage)*s.damageMult(c)), w)
 	}
 }
 
-func (s *Server) explode(p [3]float64, ownerID uint8) {
+func (s *Server) explode(p [3]float64, ownerID uint8, mult float64) {
 	s.event(put3([]byte{EvBoom}, p))
 	owner := s.byID(ownerID)
 	for _, c := range s.clients {
@@ -317,6 +319,9 @@ func (s *Server) explode(p [3]float64, ownerID uint8) {
 		}
 		c.st.Vel = add(c.st.Vel, push, RocketKnock*f/l)
 		dmg := RocketDamage * f
+		if c != owner {
+			dmg *= mult
+		}
 		if c == owner {
 			dmg *= 0.5 // rocket jumping hurts, but not much
 		}
@@ -345,7 +350,7 @@ func (s *Server) stepRockets() {
 			}
 		}
 		if hit || r.age > RocketLife {
-			s.explode(add(r.pos, dir, math.Max(dist-0.05, 0)), r.owner)
+			s.explode(add(r.pos, dir, math.Max(dist-0.05, 0)), r.owner, r.mult)
 			continue
 		}
 		r.pos = add(r.pos, dir, step)
@@ -399,10 +404,15 @@ func (s *Server) appendWorld(out []byte) []byte {
 }
 
 // Pickups: {health given or ammo given, cap, seconds until it comes back}
-var itemRules = [3][3]int{
+// For power-ups the first number is how many seconds it lasts.
+var itemRules = [7][3]int{
 	{25, MaxHealth, 15}, // health
 	{10, 25, 10},        // rockets
 	{5, 15, 10},         // railgun slugs
+	{20, 0, 60},         // overvolt
+	{20, 0, 60},         // afterburner
+	{20, 0, 60},         // ghost
+	{15, 0, 60},         // burn-in
 }
 
 func (s *Server) stepItems() {
@@ -420,7 +430,9 @@ func (s *Server) stepItems() {
 			if math.Abs(c.st.Pos[0]-it.Pos[0]) > 0.9 || math.Abs(c.st.Pos[2]-it.Pos[2]) > 0.9 || feet < it.Pos[1]-1.0 || feet > it.Pos[1]+1.2 {
 				continue
 			}
-			if it.Kind == 0 {
+			if it.Kind >= PowerFirst {
+				s.givePower(c, it.Kind-PowerFirst, r[0])
+			} else if it.Kind == 0 {
 				if c.health >= r[1] {
 					continue // full health leaves it for someone who needs it
 				}

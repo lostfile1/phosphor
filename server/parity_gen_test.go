@@ -41,7 +41,7 @@ spawn 0 2 0`
 	b.WriteString(text + "\n===\n")
 	rng := rand.New(rand.NewSource(42))
 	s := State{Pos: [3]float64{0, 3, 0}}
-	yaw, btn, grav := 0.0, uint8(0), Gravity
+	yaw, btn, grav, speed := 0.0, uint8(0), Gravity, 1.0
 	for tick := uint32(1); tick <= 20000; tick++ {
 		if rng.Intn(25) == 0 {
 			btn = uint8(rng.Intn(32))
@@ -56,17 +56,20 @@ spawn 0 2 0`
 		if rng.Intn(3000) == 0 {
 			grav = Gravity + LowGravity - grav
 		}
+		if rng.Intn(2500) == 0 {
+			speed = 1 + AfterburnerMult - speed // afterburner on and off
+		}
 		if tick%4000 == 0 { // drop in somewhere new, including onto platforms and ramps
 			spots := [][3]float64{{-18.5, 6, 11.5}, {-18.5, 3, -13.5}, {17, 3, -15}, {8, 6, 0}, {-9, 6, 0}}
 			s = State{Pos: spots[rng.Intn(len(spots))]}
 		}
 		y32 := float64(float32(yaw))
-		StepAt(&s, Input{Yaw: y32, Buttons: btn}, m, grav, tick)
+		StepAt(&s, Input{Yaw: y32, Buttons: btn, Speed: speed}, m, grav, tick)
 		g := 0
 		if s.Ground {
 			g = 1
 		}
-		fmt.Fprintf(&b, "%d %.9g %d %g %.17g %.17g %.17g %.17g %.17g %.17g %d\n", tick, y32, btn, grav, s.Pos[0], s.Pos[1], s.Pos[2], s.Vel[0], s.Vel[1], s.Vel[2], g)
+		fmt.Fprintf(&b, "%d %.9g %d %g %.17g %.17g %.17g %.17g %.17g %.17g %d %g\n", tick, y32, btn, grav, s.Pos[0], s.Pos[1], s.Pos[2], s.Vel[0], s.Vel[1], s.Vel[2], g, speed)
 	}
 	// rays
 	b.WriteString("===\n")

@@ -16,7 +16,7 @@ const VectorFont = preload("res://vector_font.gd")
 const Music = preload("res://music.gd")
 const MapEditor = preload("res://editor.gd")
 
-const PROTO := 8
+const PROTO := 9
 const DEFAULT_PORT := 27960
 const EYE := 0.7
 const INTERP_TICKS := 5.0
@@ -39,6 +39,14 @@ const WEAPONS := [
 const W_ROCKET := 1
 const W_RAIL := 2
 const W_PIZZA := 3
+const W_BURN := 4  # burn-in trail frags
+const POWER_NAMES := ["OVERVOLT", "AFTERBURNER", "GHOST", "BURN-IN"]
+const POWER_WORDS := ["overvolt", "afterburner", "ghost", "burn in"]
+const P_OVERVOLT := 0
+const P_AFTERBURNER := 1
+const P_GHOST := 2
+const P_BURN := 3
+const BURN_TINT := Color(1.0, 0.75, 0.45)  # a burn-in trail glows white-hot
 const KEY_FILE := "user://identity.key"
 const DENY_REASONS := ["", "Server runs a different version of the game", "Server could not read your key", "Server refused your key signature", "You are banned from this server", "You were kicked from the server"]
 
@@ -131,6 +139,10 @@ var disco_left := 0
 var disco_node: MeshInstance3D
 var disco_was := false
 var spectating := false
+var my_powers := [0, 0, 0, 0]  # seconds left on each of our power-ups
+var my_burn_shown := false
+var hud_power: Label
+var hud_volt: ColorRect
 var spec_pos := Vector3.ZERO
 var spec_follow := -1
 var gun_spin_until := -10.0
@@ -221,6 +233,8 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--bot":
 			bot = true
+		elif arg.begins_with("--powers-test="):  # test hook: a close look at power-ups and a burn-in trail
+			_powers_test.call_deferred(arg.substr(14))
 		elif arg.begins_with("--ui-test="):
 			_ui_test.call_deferred(arg.substr(10))
 		elif arg.begins_with("--editor-test="):
@@ -395,6 +409,12 @@ func _build_ui() -> void:
 	hud_status.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	hud_status.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	hud_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_power = _label(hud, 22, Color(1.0, 0.85, 1.0))
+	hud_power.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 24)
+	hud_power.position.y -= 40
+	hud_power.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud_power.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	hud_power.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud_feed = _label(hud, 16, Color(1.0, 0.8, 0.3))
 	hud_feed.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
 	hud_feed.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -419,6 +439,11 @@ func _build_ui() -> void:
 	hud_pizza.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud_pizza.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(hud_pizza)
+	hud_volt = ColorRect.new()  # a faint violet charge over the screen while overvolted
+	hud_volt.color = Color(0.7, 0.1, 1.0, 0)
+	hud_volt.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_volt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(hud_volt)
 	hud_flash = ColorRect.new()
 	hud_flash.color = Color(1, 0.1, 0.05, 0)
 	hud_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -562,6 +587,38 @@ func _open_browser() -> void:
 	sb.refresh()
 
 
+func _powers_test(path: String) -> void:
+	_connect_pressed()
+	while not (mode == PLAYING and have_state):
+		await get_tree().process_frame
+	await get_tree().create_timer(0.5).timeout
+	var eye := Vector3(state[0], state[1] + EYE, state[2])
+	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+	var side := Vector3(cos(yaw), 0, -sin(yaw))
+	for k in 4:  # the four power-ups in a row
+		var n := MapDraw.item_node(3 + k)
+		n.position = eye + fwd * 6.0 + side * ((k - 1.5) * 1.6) + Vector3(0, 0.3, 0)
+		add_child(n)
+	# a white-hot burn-in trail sweeping past, and an ordinary one beside it for comparison
+	var hot := _trail_new(Color(1.0, 0.4, 0.8), 0.0)
+	var cool_trail := _trail_new(Color(1.0, 0.4, 0.8), 0.0)
+	_trail_burn(hot, true, Color(1.0, 0.4, 0.8))
+	var t0 := _now()
+	for i in 40:
+		var a := i / 39.0
+		var p := eye + fwd * (2.6 + a * 1.2) + side * (-4.0 + a * 8.0) + Vector3(0, -1.2, 0)
+		_trail_add(hot, p, 12.0, t0 - 1.2 + a * 1.2)
+		_trail_add(cool_trail, p + fwd * 1.6, 12.0, t0 - 1.2 + a * 1.2)
+	hot.mat.set_shader_parameter("now", t0)
+	cool_trail.mat.set_shader_parameter("now", t0)
+	my_powers = [12, 9, 0, 6]  # so the picture shows the power-up line in the HUD
+	for i in 10:
+		await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png(path)
+	print("saved ", path)
+	get_tree().quit()
+
+
 ## Test hook: pictures of the settings panel and the server browser.
 func _ui_test(dir: String) -> void:
 	_open_settings()
@@ -654,6 +711,7 @@ func _reset_game() -> void:
 	ballot.clear()
 	_chat_close()
 	ammo = [0, 0, 0, 0]
+	my_powers = [0, 0, 0, 0]
 	pizza_state = 0
 	pizza_flash = 0.0
 	pizza_node.visible = false
@@ -886,7 +944,7 @@ func _start_playing() -> void:
 func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 	var tick := b.get_u32()
 	var ack := b.get_u32()
-	if size < 72:
+	if size < 76:
 		return
 	if b.get_u8() != map_serial:
 		_reload_map()
@@ -902,6 +960,13 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 		ammo[w] = have
 	if weapon != 0 and ammo[weapon] == 0:
 		weapon = 0  # ran dry: back to the blaster
+	for p in 4:
+		var left := b.get_u8()
+		if left > 0 and left <= 3 and left < my_powers[p]:
+			sfx.play("power_end", 1.0 + (3 - left) * 0.15)  # running out: three rising beeps
+		elif left == 0 and my_powers[p] > 0 and my_powers[p] <= 2:
+			sfx.play("power_end", 0.6)
+		my_powers[p] = left
 	var mask_len := b.get_u8()
 	for i in mask_len:
 		var bits := b.get_u8()
@@ -941,7 +1006,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 	if disco_state == 1:
 		disco_node.position = disco_pos + Vector3(0, 1.0, 0)
 	var n := b.get_u8()
-	if size < 72 + mask_len + nt * 3 + n * 38:
+	if size < 76 + mask_len + nt * 3 + n * 39:
 		return
 	last_snap_tick = tick
 	base_tick = tick
@@ -961,6 +1026,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 		var hp := b.get_u8()
 		b.get_u8()  # weapon in hand, unused for now
 		frags[id] = b.get_16()
+		var pbits := b.get_u8()
 		if id == my_id:
 			if hp < health:
 				flash = minf(0.5, 0.2 + (health - hp) * 0.01)
@@ -971,6 +1037,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 			_reconcile(pos, vel, flags, ack)
 		else:
 			seen[id] = true
+			_player(id)["powers"] = pbits
 			var pl: Dictionary = _player(id)
 			var snaps: Array = pl["snaps"]
 			snaps.append([tick, pos, vel, pyaw])
@@ -1026,6 +1093,8 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				if fresh and attacker == my_id and target != my_id:
 					hit_time = now
 					sfx.play("hit")
+				if fresh and target == my_id and attacker != my_id and _hit_by_burn(attacker):
+					sfx.play("burn")
 			5:
 				b.get_u8()
 				b.get_u8()
@@ -1115,6 +1184,17 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 						players[joker]["spin"] = now + 0.8
 					elif joker == my_id:
 						gun_spin_until = now + 0.8
+			15:
+				var who := b.get_u8()
+				var pw := b.get_u8() % 4
+				if fresh:
+					feed.append(["%s has %s" % [_nick(who), POWER_NAMES[pw]], now])
+					if who == my_id:
+						sfx.play("power")
+						announcer.say_now(POWER_WORDS[pw])
+					elif players.has(who):
+						var pn: MeshInstance3D = players[who]["node"]
+						sfx.play_at("power", pn.position)
 			_:
 				return
 		if fresh:
@@ -1135,8 +1215,10 @@ func _on_shot(shooter: int, w: int, from: Vector3, to: Vector3) -> void:
 	if players.has(shooter):
 		players[shooter]["glow"] = 1.0  # firing lights you up
 	if w != W_ROCKET and w < WEAPONS.size():
-		beams.append([from + Vector3(0, -0.15, 0), to, WEAPONS[w][2], _now(), WEAPONS[w][3]])
-		sparks.append([to, _now(), WEAPONS[w][2]])
+		var volt: bool = players.has(shooter) and int(players[shooter].get("powers", 0)) & (1 << P_OVERVOLT) != 0
+		var bc := _beam_color(w, volt)
+		beams.append([from + Vector3(0, -0.15, 0), to, bc, _now(), WEAPONS[w][3]])
+		sparks.append([to, _now(), bc])
 
 
 func _nick(id: int) -> String:
@@ -1183,7 +1265,8 @@ func _on_kill(killer: int, dead: int, kw: int) -> void:
 			last_frag_time = _now()
 	var kn := str(names.get(killer, "?"))
 	var dn := str(names.get(dead, "?"))
-	feed.append([("%s blew up" % dn) if killer == dead else ("%s fragged %s" % [kn, dn]), _now()])
+	var verb := "burned" if kw == W_BURN else "fragged"
+	feed.append([("%s blew up" % dn) if killer == dead else ("%s %s %s" % [kn, verb, dn]), _now()])
 	if feed.size() > 5:
 		feed.pop_front()
 	if killer == my_id and dead != my_id and kw != W_PIZZA:
@@ -1217,7 +1300,7 @@ func _reconcile(pos: Vector3, vel: Vector3, flags: int, ack: int) -> void:
 	for p: Array in pending:
 		t += 1  # the server runs one of our inputs per tick, so each later input lands a tick later
 		if match_phase == 0:
-			Sim.step(state, p[1], p[3], world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, t)
+			Sim.step(state, p[1], p[3], world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, t, _my_speed())
 	var after := Vector3(state[0], state[1], state[2])
 	if have_state and before.distance_to(after) < 3.0:
 		bot_fix = maxf(bot_fix, before.distance_to(after))  # how wrong our prediction was (test output)
@@ -1241,6 +1324,24 @@ func _player(id: int) -> Dictionary:
 	var pl := {"node": node, "mat": mat, "snaps": [], "trail": _trail_new(color, 0.0), "glow": 0.0, "color": color}
 	players[id] = pl
 	return pl
+
+
+## An overvolted beam burns hotter: whiter and brighter.
+func _beam_color(w: int, volt: bool) -> Color:
+	var c: Color = WEAPONS[w][2]
+	return Color(1.6, 0.6, 1.8) if volt else c
+
+
+func _hit_by_burn(attacker: int) -> bool:
+	return players.has(attacker) and int(players[attacker].get("powers", 0)) & (1 << P_BURN) != 0
+
+
+## A trail looks white-hot while its owner has burn-in.
+func _trail_burn(tr: Trail, burning: bool, color: Color) -> void:
+	var c := BURN_TINT if burning else color
+	tr.mat.set_shader_parameter("tint", Vector3(c.r, c.g, c.b))
+	tr.mat.set_shader_parameter("width", 6.5 if burning else 3.5)
+	tr.mat.set_shader_parameter("brightness", 1.6 if burning else 0.85)
 
 
 func _color_for(id: int) -> Color:
@@ -1485,7 +1586,7 @@ func _physics_process(delta: float) -> void:
 	var vy_before := state[4]
 	var step_tick := base_tick + (seq - base_ack)
 	if match_phase == 0:  # everyone is frozen during the intermission
-		Sim.step(state, yaw32, buttons, world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, step_tick)
+		Sim.step(state, yaw32, buttons, world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, step_tick, _my_speed())
 	if prev_pos.distance_to(Vector3(state[0], state[1], state[2])) > 3.0:
 		prev_pos = Vector3(state[0], state[1], state[2])  # teleported: no smoothing across the jump
 		sfx.play("pad", 1.6)
@@ -1506,8 +1607,14 @@ func _physics_process(delta: float) -> void:
 
 	var pos := Vector3(state[0], state[1], state[2])
 	var speed := Vector3(state[3], state[4], state[5]).length()
-	my_glow = _glow_step(my_glow, speed, delta)
-	_trail_add(my_trail, pos, speed, now)
+	var ghost: bool = my_powers[P_GHOST] > 0
+	var burning: bool = my_powers[P_BURN] > 0
+	my_glow = _glow_step(my_glow, 0.0 if ghost else speed, delta)  # a ghost does not light up by moving
+	if not ghost or burning:
+		_trail_add(my_trail, pos, speed, now)
+	if burning != my_burn_shown:
+		my_burn_shown = burning
+		_trail_burn(my_trail, burning, Color(0.5, 1.0, 1.0))
 
 	# Fire. The server does the real hit check; this only draws our own shot at once.
 	if cool > 0:
@@ -1523,13 +1630,18 @@ func _physics_process(delta: float) -> void:
 			var dir := Vector3(-sin(yaw32) * cos(pitch), sin(pitch), -cos(yaw32) * cos(pitch))
 			var gun := eye + Vector3(cos(yaw32), 0, -sin(yaw32)) * 0.25 + Vector3(0, -0.25, 0)
 			var hit := eye + dir * Sim.ray_world(eye, dir, world, 300.0, step_tick)
-			beams.append([gun, hit, WEAPONS[weapon][2], now, WEAPONS[weapon][3]])
-			sparks.append([hit, now, WEAPONS[weapon][2]])
+			var bc := _beam_color(weapon, my_powers[P_OVERVOLT] > 0)
+			beams.append([gun, hit, bc, now, WEAPONS[weapon][3]])
+			sparks.append([hit, now, bc])
 			if weapon == W_RAIL:
 				_ripple(hit, 0.7)
 	bot_worst = maxf(bot_worst, pos.distance_to(prev_pos))
 	if bot and bot_ticks % 60 == 0:
 		print("bot t=%ds pos=%.2f,%.2f,%.2f speed=%.1f unacked=%d others=%d biggest_step=%.2f biggest_correction=%.4f" % [bot_ticks / 60, pos.x, pos.y, pos.z, speed, pending.size(), players.size(), bot_worst, bot_fix])
+
+
+func _my_speed() -> float:
+	return Sim.AFTERBURNER if my_powers[P_AFTERBURNER] > 0 else 1.0
 
 
 func _send_inputs() -> void:
@@ -1996,9 +2108,12 @@ func _process(delta: float) -> void:
 		var spin: float = pl.get("spin", -10.0)
 		if now < spin:  # taunting: a quick double pirouette
 			node.rotation.y += (1.0 - (spin - now) / 0.8) * TAU * 2.0
-		pl["glow"] = _glow_step(pl["glow"], speed, delta)
+		var pbits: int = pl.get("powers", 0)
+		var ghost := pbits & (1 << P_GHOST) != 0
+		var burning := pbits & (1 << P_BURN) != 0
+		pl["glow"] = _glow_step(pl["glow"], 0.0 if ghost else speed, delta)
 		if (reveal_owner >= 0 and reveal_owner != id) or _carries_flag(id) or disco_state == 2:
-			pl["glow"] = 1.0
+			pl["glow"] = 1.0  # a ghost can still be revealed, carry a flag, or get caught by the disco
 		var mat: ShaderMaterial = pl["mat"]
 		if disco_state == 2:  # everyone cycles through the rainbow, each a little out of step
 			var dc := Color.from_hsv(fmod(now * 0.8 + id * 0.23, 1.0), 0.9, 1.0)
@@ -2006,9 +2121,16 @@ func _process(delta: float) -> void:
 		elif disco_was:
 			var oc: Color = pl["color"]
 			mat.set_shader_parameter("tint", Vector3(oc.r, oc.g, oc.b))
-		mat.set_shader_parameter("brightness", lerpf(DIM, 1.5, pl["glow"]))
+		var bright := lerpf(DIM * (0.4 if ghost else 1.0), 1.5, pl["glow"])
+		if pbits & (1 << P_OVERVOLT):  # crackles with charge
+			bright = maxf(bright, 1.2 + 0.8 * absf(sin(now * 23.0 + id)))
+		mat.set_shader_parameter("brightness", bright)
 		var tr: Trail = pl["trail"]
-		_trail_add(tr, pos, speed, now)
+		if not ghost or burning:
+			_trail_add(tr, pos, speed, now)
+		if burning != bool(pl.get("burn_shown", false)):
+			pl["burn_shown"] = burning
+			_trail_burn(tr, burning, pl["color"])
 		tr.mat.set_shader_parameter("now", now)
 
 	if bot_watch and have_state and not spectating and watch_time == 0.0:
@@ -2043,6 +2165,12 @@ func _process(delta: float) -> void:
 	var listing := ""
 	for id: int in names:
 		listing += "%s%s  %d\n" % ["> " if id == my_id else "", names[id], frags.get(id, 0)]
+	var plist := ""
+	for p in 4:
+		if my_powers[p] > 0:
+			plist += "%s%s %d" % ["   " if plist != "" else "", POWER_NAMES[p], my_powers[p]]
+	hud_power.text = "" if spectating else plist
+	hud_volt.color.a = 0.05 + 0.03 * sin(now * 9.0) if my_powers[P_OVERVOLT] > 0 and not spectating else 0.0
 	var count := "" if weapon == 0 else " %d" % ammo[weapon]
 	if weapon == W_PIZZA:
 		count = "  ARMED - FIRE TO OPEN" if pizza_arm == 0 else "  ARMING %d" % pizza_arm

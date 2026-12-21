@@ -79,6 +79,11 @@ func angleDiff(to, from float64) float64 {
 }
 
 func (s *Server) roamGoal() [3]float64 {
+	for i, it := range s.m.Items { // a power-up that is there right now is worth going for
+		if it.Kind >= PowerFirst && s.itemBack[i] == 0 && rand.Intn(2) == 0 {
+			return it.Pos
+		}
+	}
 	if n := len(s.m.Items); n > 0 && rand.Intn(3) > 0 {
 		return s.m.Items[rand.Intn(n)].Pos
 	}
@@ -99,7 +104,11 @@ func (s *Server) botThink(c *Client) Input {
 		if o == c || (s.teamMode() && o.team == c.team) {
 			continue
 		}
-		if d := dist3(o.st.Pos, pos); d < near && s.sees(eye, o.st.Pos) {
+		sight := near
+		if s.hasPower(o, PGhost) && s.tick-o.lastShot > TickRate {
+			sight = math.Min(near, 9) // a ghost who has not fired lately is only noticed up close
+		}
+		if d := dist3(o.st.Pos, pos); d < sight && s.sees(eye, o.st.Pos) {
 			near, tgt = d, o
 		}
 	}
@@ -132,6 +141,7 @@ func (s *Server) botThink(c *Client) Input {
 			b.goal = s.flags[theirs].pos
 		}
 	case c.health < 45 && s.nearestHealth(pos, &b.goal):
+	case (tgt == nil || near > 15) && s.nearestPower(pos, &b.goal, 40):
 	case tgt != nil:
 		b.goal, chase = tgt.st.Pos, true
 	default:
@@ -264,4 +274,18 @@ func (s *Server) nearestHealth(pos [3]float64, goal *[3]float64) bool {
 		}
 	}
 	return best < 1e9
+}
+
+// nearestPower points goal at a power-up that is there right now, within reach.
+func (s *Server) nearestPower(pos [3]float64, goal *[3]float64, reach float64) bool {
+	best := reach
+	found := false
+	for i, it := range s.m.Items {
+		if it.Kind >= PowerFirst && s.itemBack[i] == 0 {
+			if d := dist3(pos, it.Pos); d < best {
+				best, *goal, found = d, it.Pos, true
+			}
+		}
+	}
+	return found
 }

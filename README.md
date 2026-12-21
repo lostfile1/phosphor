@@ -25,6 +25,7 @@ What is in this build:
 - A living arena: rings of light ripple through the floor from explosions and
   hard landings, scoreboard walls show the leader and the latest frag in giant
   vector letters, rockets leave scorch rings and fragged players leave debris
+- Power-ups: overvolt, afterburner, ghost and burn-in
 - A disco ball, taunts, a spectator mode, generated chip-tune music, and an
   announcer with a few dry remarks
 - Four maps: Test Arena, Crossfire, Towers and Pipeline
@@ -129,6 +130,31 @@ You spawn with the blaster only and lose the others when fragged.
 
 The numbers are in `server/combat.go` (`weapons` and `itemRules`).
 
+## Power-ups
+
+Rare map pickups in a spinning cage. Each plays with the vector-screen look.
+They first appear 30 seconds into a match and come back 60 seconds after
+someone takes one. Dying loses them.
+
+- Overvolt (20 s): double damage. You crackle with light, your beams burn
+  violet-white, and your screen carries a faint charge.
+- Afterburner (20 s): 35% faster running and stronger air control, so you
+  build speed (and glow) quicker.
+- Ghost (20 s): moving no longer makes you glow or leave a trail, so you can't
+  be tracked. Firing still lights you up, and a reveal terminal, the disco ball
+  or carrying a flag still give you away. Bots only notice a ghost up close.
+- Burn-in (15 s): named after an image burned into an old screen. Your trail
+  turns white-hot and thick, and enemies who cross it take 15 damage (at most
+  twice a second). It never hurts you or your team-mates.
+
+Your power-ups and their seconds left show above your weapon, with three beeps
+as one runs out. Everyone sees who picked one up in the kill feed.
+
+Every shipped map has two. Map line: `item overvolt x y z` (or `afterburner`,
+`ghost`, `burnin`); the editor's POWER-UP tool places them. Durations and
+respawn times are in `itemRules` in `server/combat.go`; the effects are in
+`server/power.go`.
+
 ## The Pizza Box
 
 Rarely, and at most once a match, a Pizza Box appears at a random spawn point,
@@ -230,8 +256,9 @@ Press "Map editor" in the menu.
 
 - 1-9 and 0 pick a tool: block, jump pad, spawn, health, rockets, railgun, delete,
   terminal, ramp, teleporter. Q and E step through all tools, which reaches the
-  last three: moving platform, flag and scoreboard (aim at a wall and click; it
-  faces you, and the wheel sets the letter size).
+  last four: moving platform, flag, scoreboard (aim at a wall and click; it
+  faces you, and the wheel sets the letter size) and power-up (the wheel picks
+  which).
 - Ramps take two clicks like blocks and rise the way you are facing on the second
   click. Teleporters take two clicks: where players step in, then where they come
   out. Platforms take two clicks for their footprint; the wheel sets how far they
@@ -251,7 +278,8 @@ players never install maps:
     box   minx miny minz  sizex sizey sizez            solid block
     pad   minx miny minz  sizex sizey sizez  vx vy vz  jump pad and its launch velocity
     spawn x y z                                         spawn point
-    item  kind x y z                                    health, rockets or railgun (64 max)
+    item  kind x y z                                    health, rockets, railgun, or a power-up:
+                                                        overvolt, afterburner, ghost, burnin (64 max)
     terminal x y z effect                               reveal, blackout or lowgrav (8 max)
     ramp  minx miny minz  sizex sizey sizez  dir        slope filling the box, rising towards +x, -x, +z or -z
     tele  minx miny minz  sizex sizey sizez  x y z      teleporter pad and where it sends you
@@ -277,6 +305,7 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
 - `server/combat.go`: weapons, rockets, damage, pickups, terminals, the Pizza
   Box. Cooldowns must match the `WEAPONS` table in `client/main.gd`. Hits are
   judged against where the shooter saw the target (lag compensation).
+- `server/power.go`: power-ups.
 - `server/match.go`: matches, teams, capture the flag, map rotation and vote.
   `server/bots.go`: bots. `server/admin.go`: chat, commands, bans.
   `server/auth.go`: login. `server/main.go`: networking (UDP, 60 ticks a
@@ -294,7 +323,7 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
   run across all modes and maps.
 - `go test ./...` in `server/` and `master/` covers movement (including ramps,
   teleporters and platforms), login, client prediction, combat, pickups,
-  terminals, the Pizza Box, matches, teams and flags, bots, chat and admin
+  terminals, power-ups, the Pizza Box, matches, teams and flags, bots, chat and admin
   commands, and the server list.
 
 ## License

@@ -19,7 +19,7 @@ func _init() -> void:
 				s[k] = f[4 + k].to_float()
 			s[6] = f[10].to_float()
 			continue
-		Sim.step(s, f[1].to_float(), f[2].to_int(), w, f[3].to_float(), tick)
+		Sim.step(s, f[1].to_float(), f[2].to_int(), w, f[3].to_float(), tick, f[11].to_float() if f.size() > 11 else 1.0)
 		n += 1
 		for k in 6:
 			var e := absf(s[k] - f[4 + k].to_float())

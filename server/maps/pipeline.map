@@ -71,3 +71,7 @@ spawn 38 0 9
 spawn 30 0 0
 spawn -10 0 -6
 spawn 10 0 6
+
+# power-ups: a ghost up on the walkway, burn-in in the middle lane
+item ghost -10 3.6 13.5
+item burnin 4 0 -6

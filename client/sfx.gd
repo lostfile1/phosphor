@@ -161,6 +161,10 @@ static func build_all() -> Dictionary:
 	s["alarm"] = to_stream(notes([880.0, 880.0, 587.0, 587.0], 0.13, 0.45), true)
 	s["breach"] = to_stream(mix(voice(0.9, 1400, 70, 0.5, 0.0, 0.0, 2, 2, 1.0, 9, 0.3), voice(0.9, 100, 100, 0.35, 0.0, 1.0, 2, 30)))
 	s["restored"] = to_stream(notes([392.0, 523.0, 784.0, 1047.0], 0.09))
+	# power-ups
+	s["power"] = to_stream(mix(voice(0.45, 180, 1500, 0.4, 0.0, 0.0, 2, 2, 1.0, 24, 0.12), notes([523.0, 784.0, 1047.0, 1568.0], 0.06, 0.25)))
+	s["power_end"] = to_stream(voice(0.07, 1200, 1200, 0.3, 0.1))
+	s["burn"] = to_stream(mix(voice(0.25, 100, 100, 0.45, 0.0, 1.0, 1, 3), voice(0.18, 700, 300, 0.25, 0.0)))
 	# the Pizza Box
 	s["pizza_spawn"] = to_stream(notes([784.0, 988.0, 1175.0, 1568.0, 1175.0, 1568.0], 0.08))
 	s["pizza_taken"] = to_stream(notes([1047.0, 523.0, 1047.0, 523.0, 1047.0, 523.0], 0.07, 0.45))

@@ -71,3 +71,7 @@ spawn 8 0 6
 # scoreboards on the south wall, one for each half
 board -18 5.5 -19.95 +z 1.2
 board 18 5.5 -19.95 +z 1.2
+
+# power-ups, one in each half of the middle
+item afterburner -6 0 0
+item burnin 6 0 0

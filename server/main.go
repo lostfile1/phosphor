@@ -21,6 +21,7 @@ package main
 //     1 WELCOME id u8, chunks u16, mapLen u32, mapSerial u8
 //     2 MAPCHUNK chunk u16, data
 //     3 SNAP    tick u32, ack u32, mapSerial u8, your rockets u8, your rail slugs u8,
+//               seconds left on each of your power-ups 4 x u8,
 //               maskLen u8, item mask (bit set = item is there to pick up),
 //               terminals u8, each {state u8 (0 ready, 1 being breached, 2 active,
 //                                   3 cooling down), who u8, progress u8},
@@ -29,7 +30,7 @@ package main
 //               flags: 2 x {state u8 (0 home, 1 carried, 2 dropped), carrier u8, pos 3xf32}
 //               disco ball: state u8 (0 none, 1 lying there, 2 party on), pos 3xf32, seconds left u8
 //               n u8, n x {id u8, pos 3xf32, vel 3xf32, yaw f32, pitch f32, flags u8,
-//                          health u8, weapon u8, frags i16}
+//                          health u8, weapon u8, frags i16, power-ups u8 (bit per power)}
 //               rockets u8, each {id u16, pos 3xf32, vel 3xf32}
 //               events u8, each {id u32, type u8, ...}:
 //                 1 SHOT shooter u8, weapon u8, from 3xf32, to 3xf32
@@ -42,6 +43,7 @@ package main
 //                 10 CHAT from u8 (255 = server), len u8, text
 //                 11 FLAG team u8, what u8 (0 taken, 1 dropped, 2 returned, 3 captured), player u8
 //                 12 DISCO_SPAWN, 13 DISCO_START player u8, 14 TAUNT player u8, line u8
+//                 15 POWER player u8, power u8 (0 overvolt, 1 afterburner, 2 ghost, 3 burn-in)
 //     4 ROSTER  n u8, n x {id u8, team u8 (0 none, 1 red, 2 blue, 3 spectator), frags i16, deaths u16, ping u16, nameLen u8, name}
 //     5 FULL
 //     6 CHALLENGE 32 bytes to sign
@@ -66,7 +68,7 @@ import (
 )
 
 const (
-	Proto     = 8
+	Proto     = 9
 	ChunkSize = 1000
 	Timeout   = 6 * time.Second
 
@@ -87,7 +89,11 @@ type Client struct {
 	heard  time.Time
 
 	health, frags, deaths, cool int
-	ammo                        [3]int // by weapon; the blaster needs none
+	ammo                        [3]int            // by weapon; the blaster needs none
+	powers                      [NumPowers]uint32 // tick each power-up runs out
+	lastShot                    uint32
+	burnCool                    uint32 // tick this player can next be hurt by a burn-in trail
+	trail                       burnTrail
 	fp                          string // key fingerprint
 	weapon                      uint8
 	team                        uint8 // 0 none, 1 red, 2 blue
@@ -178,6 +184,8 @@ func (s *Server) spawn(c *Client) {
 	c.st = State{Pos: [3]float64{sp[0], sp[1] + HalfH + 0.01, sp[2]}}
 	c.health = MaxHealth
 	c.ammo = [3]int{}
+	c.powers = [NumPowers]uint32{}
+	c.trail = burnTrail{}
 }
 
 func (s *Server) freeID() (uint8, bool) {
@@ -451,6 +459,7 @@ func (s *Server) step() {
 		if c.bot != nil {
 			if playing {
 				in := s.botThink(c)
+				in.Speed = s.speedOf(c)
 				StepAt(&c.st, in, s.m, grav, s.tick)
 				s.fire(c, in)
 				c.view = in
@@ -468,6 +477,7 @@ func (s *Server) step() {
 				c.queue = c.queue[1:]
 				c.credit--
 				if playing { // during the intermission everyone is frozen
+					in.Speed = s.speedOf(c)
 					StepAt(&c.st, in, s.m, grav, s.tick)
 					s.fire(c, in)
 				}
@@ -491,6 +501,7 @@ func (s *Server) step() {
 		s.stepTerminals()
 		s.stepPizza()
 		s.stepDisco()
+		s.stepBurn()
 		s.stepFlags()
 	}
 	s.stepMatch()
@@ -524,6 +535,7 @@ func (s *Server) step() {
 		}
 		body = append(body, fl, uint8(max(c.health, 0)), c.weapon)
 		body = binary.LittleEndian.AppendUint16(body, uint16(int16(c.frags)))
+		body = append(body, s.powerBits(c))
 	}
 	body = s.appendWorld(body)
 	world := append(s.itemMaskBlock(), s.termBytes()...)
@@ -539,6 +551,7 @@ func (s *Server) step() {
 		out = binary.LittleEndian.AppendUint32(out, s.tick)
 		out = binary.LittleEndian.AppendUint32(out, c.ack)
 		out = append(out, s.mapSerial, uint8(c.ammo[WRocket]), uint8(c.ammo[WRail]))
+		out = append(out, s.powerSeconds(c)...)
 		out = append(out, world...)
 		out = append(out, body...)
 		s.conn.WriteToUDP(out, c.addr)

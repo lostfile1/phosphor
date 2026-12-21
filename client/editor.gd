@@ -11,7 +11,7 @@ const VectorFont = preload("res://vector_font.gd")
 
 signal closed
 
-const TOOLS := ["BOX", "JUMP PAD", "SPAWN", "HEALTH", "ROCKETS", "RAILGUN", "DELETE", "TERMINAL", "RAMP", "TELEPORTER", "PLATFORM", "FLAG", "SCOREBOARD"]
+const TOOLS := ["BOX", "JUMP PAD", "SPAWN", "HEALTH", "ROCKETS", "RAILGUN", "DELETE", "TERMINAL", "RAMP", "TELEPORTER", "PLATFORM", "FLAG", "SCOREBOARD", "POWER-UP"]
 const T_BOX := 0
 const T_PAD := 1
 const T_SPAWN := 2
@@ -22,6 +22,7 @@ const T_TELE := 9
 const T_MOVER := 10
 const T_FLAG := 11
 const T_BOARD := 12
+const T_POWER := 13
 const MOVER_DIRS := [Vector3.UP, Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]
 const MOVER_DIR_NAMES := ["up", "+x", "-x", "+z", "-z"]
 const HINTS := [
@@ -36,6 +37,7 @@ const HINTS := [
 	"Click the two corners of a moving platform. Wheel: how far. Shift+wheel: seconds per trip. R: direction.",
 	"Click to place a team's flag base (capture the flag). Wheel: red or blue.",
 	"Aim at a wall and click to hang a scoreboard there, facing you. Wheel: letter size.",
+	"Click to place a power-up. Wheel: which one. Use them sparingly: one or two a map.",
 ]
 const DEFAULT_MAP := """name My Arena
 box -20 -1 -20 40 1 40
@@ -62,6 +64,7 @@ var mover_dir := 0
 var flag_team := 0
 var boards: Array = []   # scoreboard walls: [position, facing, letter height]
 var board_h := 1.6
+var power_kind := 3  # item kind: 3 overvolt, 4 afterburner, 5 ghost, 6 burn-in
 var walk_tick := 0
 var term_effect := 1
 var map_name := "My Arena"
@@ -434,6 +437,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				flag_team = 1 - flag_team
 			elif tool == T_BOARD:
 				board_h = clampf(snappedf(board_h + d * 0.2, 0.2), 0.4, 8.0)
+			elif tool == T_POWER:
+				power_kind = 3 + posmod(power_kind - 3 + int(d), 4)
 			elif tool == T_PAD and e.shift_pressed:
 				pad_out = clampf(pad_out + d, 0.0, 30.0)
 			elif tool == T_PAD:
@@ -511,6 +516,10 @@ func _click() -> void:
 	_change()
 	if tool == T_FLAG:
 		flags[flag_team] = cursor
+		_rebuild()
+		return
+	if tool == T_POWER:
+		items.append([power_kind, cursor])
 		_rebuild()
 		return
 	if tool == T_BOARD:
@@ -686,6 +695,8 @@ func _process(delta: float) -> void:
 		extra = "   team: %s" % MapDraw.TEAM_NAMES[flag_team]
 	elif tool == T_BOARD:
 		extra = "   letter size %.1f" % board_h
+	elif tool == T_POWER:
+		extra = "   power-up: %s" % MapDraw.ITEM_NAMES[power_kind]
 	elif tool == T_PAD:
 		extra = "   power %d   distance %d" % [int(pad_up), int(pad_out)]
 	elif tool == T_TERMINAL:
@@ -740,6 +751,10 @@ func self_test(shot: String) -> void:
 	tool = T_BOARD
 	cursor = Vector3(0, 3, -20)
 	_click()
+	tool = T_POWER
+	power_kind = 6
+	cursor = Vector3(-8, 0, 8)
+	_click()
 	tool = T_FLAG
 	cursor = Vector3(-15, 0, 0)
 	_click()
@@ -760,7 +775,7 @@ func self_test(shot: String) -> void:
 	print("editor: ", panel_msg.text.replace("\n", " | "))
 	_refresh_files()
 	print("editor: files ", file_list.item_count)
-	for k in 13:
+	for k in 14:
 		_undo()
 	print("editor: undo back to start ", to_text() == start)
 	_load_text(built)

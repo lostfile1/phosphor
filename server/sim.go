@@ -75,7 +75,7 @@ type Mover struct {
 }
 
 type Item struct {
-	Kind uint8 // 0 health, 1 rockets, 2 railgun
+	Kind uint8 // 0 health, 1 rockets, 2 railgun, 3+ power-ups (see power.go)
 	Pos  [3]float64
 }
 
@@ -101,7 +101,7 @@ type Map struct {
 }
 
 var (
-	itemKinds   = map[string]uint8{"health": 0, "rockets": 1, "railgun": 2}
+	itemKinds   = map[string]uint8{"health": 0, "rockets": 1, "railgun": 2, "overvolt": 3, "afterburner": 4, "ghost": 5, "burnin": 6}
 	termEffects = map[string]uint8{"reveal": 0, "blackout": 1, "lowgrav": 2}
 	rampDirs    = map[string]uint8{"+x": 0, "-x": 1, "+z": 2, "-z": 3}
 	teamNames   = map[string]int{"red": 0, "blue": 1}
@@ -119,6 +119,7 @@ type Input struct {
 	Buttons  uint8
 	Weapon   uint8
 	ViewTick float64
+	Speed    float64 // run-speed multiplier (the afterburner); 0 means normal
 }
 
 func ParseMap(text string) (*Map, error) {
@@ -209,7 +210,7 @@ func ParseMap(text string) (*Map, error) {
 			}
 		case "item":
 			var kind uint8
-			if kind, err = word(1, itemKinds, "item kind (health, rockets or railgun)"); err == nil {
+			if kind, err = word(1, itemKinds, "item kind (health, rockets, railgun, overvolt, afterburner, ghost or burnin)"); err == nil {
 				if v, err = nums(2, 3); err == nil && len(m.Items) < MaxItems {
 					m.Items = append(m.Items, Item{kind, [3]float64{v[0], v[1], v[2]}})
 				}
@@ -384,6 +385,9 @@ func StepAt(s *State, in Input, m *Map, gravity float64, tick uint32) {
 		wx /= wl
 		wz /= wl
 		wish = MaxSpeed
+		if in.Speed > 0 {
+			wish *= in.Speed
+		}
 	}
 
 	if wasGround && in.Buttons&BtnJump == 0 {

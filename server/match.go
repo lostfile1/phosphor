@@ -76,6 +76,9 @@ func (s *Server) startMatch() {
 	mt.Phase, mt.start, mt.score, mt.winner, mt.votes, mt.choices = PhasePlay, s.tick, [2]int{}, NoWinner, map[string]int{}, nil
 	for i := range s.itemBack {
 		s.itemBack[i] = 0
+		if s.m.Items[i].Kind >= PowerFirst {
+			s.itemBack[i] = s.tick + PowerDelayTicks // power-ups wait a little before they first appear
+		}
 	}
 	s.terms = make([]termState, len(s.m.Terms))
 	s.pizza, s.disco, s.rockets, s.pizzaSeen = pizzaState{}, discoState{}, nil, false

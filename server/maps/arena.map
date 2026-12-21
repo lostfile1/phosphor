@@ -2,7 +2,8 @@
 #   box   minx miny minz  sizex sizey sizez            solid block
 #   pad   minx miny minz  sizex sizey sizez  vx vy vz  jump pad (launch velocity)
 #   spawn x y z                                         spawn point (feet position)
-#   item  kind x y z                                    pickup: health, rockets or railgun
+#   item  kind x y z                                    pickup: health, rockets or railgun,
+#                                                       or a power-up: overvolt, afterburner, ghost or burnin
 #   terminal x y z effect                               console to break into: reveal, blackout or lowgrav
 #   ramp  minx miny minz  sizex sizey sizez  dir        slope filling the box, rising towards +x, -x, +z or -z
 #   tele  minx miny minz  sizex sizey sizez  x y z      teleporter pad and where it sends you
@@ -93,3 +94,7 @@ flag blue 25 0 12
 # scoreboards on the north and south walls
 board 0 5 -29.95 +z 1.4
 board 0 5 29.95 -z 1.4
+
+# power-ups (they first appear 30 seconds into a match, then every 60 seconds)
+item overvolt 16 0 -16
+item ghost -16 0 16

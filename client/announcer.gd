@@ -75,6 +75,8 @@ const DICT := {
 	"boring": "B AO R IH NG", "disco": "D IH S K OW", "ball": "B AO L", "says": "S EH Z", "missed": "M IH S T",
 	"again": "AX G EH N", "ouch": "AW CH", "nice": "N AY S", "watching": "W AA CH IH NG", "now": "N AW",
 	"over": "OW V ER", "here": "HH IH R", "is": "IH Z",
+	"overvolt": "OW V ER V OW L T", "afterburner": "AE F T ER B ER N ER", "ghost": "G OW S T", "burn": "B ER N",
+	"in": "IH N", "power": "P AW ER", "faded": "F EY D IH D", "burned": "B ER N D",
 	"player": "P L EY ER", "bot": "B AA T", "ready": "R EH D IY", "go": "G OW",
 }
 const DIGITS := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]

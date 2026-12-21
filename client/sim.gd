@@ -37,7 +37,8 @@ const BTN_JUMP := 16
 const BTN_FIRE := 32
 const BTN_USE := 64
 
-const ITEM_KINDS := ["health", "rockets", "railgun"]
+const ITEM_KINDS := ["health", "rockets", "railgun", "overvolt", "afterburner", "ghost", "burnin"]
+const AFTERBURNER := 1.35  # run-speed multiplier while the afterburner is on (server/power.go)
 const TERM_EFFECTS := ["reveal", "blackout", "lowgrav"]
 const RAMP_DIRS := ["+x", "-x", "+z", "-z"]
 const TEAMS := ["red", "blue"]
@@ -189,7 +190,7 @@ static func _accelerate(s: PackedFloat64Array, wx: float, wz: float, wish: float
 
 
 ## Advances the state by one tick, in place. tick says where the moving platforms are.
-static func step(s: PackedFloat64Array, yaw: float, buttons: int, w: Dictionary, gravity := GRAVITY, tick := 0) -> void:
+static func step(s: PackedFloat64Array, yaw: float, buttons: int, w: Dictionary, gravity := GRAVITY, tick := 0, speed := 1.0) -> void:
 	var boxes: PackedFloat64Array = w["boxes"]
 	var pads: PackedFloat64Array = w["pads"]
 	var ramps: PackedFloat64Array = w["ramps"]
@@ -234,7 +235,7 @@ static func step(s: PackedFloat64Array, yaw: float, buttons: int, w: Dictionary,
 	if wl > 0.0:
 		wx /= wl
 		wz /= wl
-		wish = MAX_SPEED
+		wish = MAX_SPEED * speed
 
 	if was_ground and not (buttons & BTN_JUMP):
 		var sp := sqrt(s[3] * s[3] + s[5] * s[5])

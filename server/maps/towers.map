@@ -72,3 +72,7 @@ spawn -8 0 0
 spawn 8 0 0
 spawn 0 0 -10
 spawn 0 0 10
+
+# power-ups: overvolt on the high deck, the afterburner on the floor below
+item overvolt 0 9.6 -4
+item afterburner -8 0 -3
