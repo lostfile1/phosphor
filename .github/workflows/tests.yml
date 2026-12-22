@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Server tests
+        run: cd server && go vet ./... && go test -race ./...
+
+      - name: Master server tests
+        run: cd master && go vet ./... && go test ./...
+
+      - name: Get Godot
+        run: |
+          curl -sSL -o /tmp/godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          echo "GODOT=/tmp/godot/Godot_v4.8-stable_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Client scripts load without errors
+        run: |
+          cd client
+          "$GODOT" --headless --import > /tmp/import.log 2>&1 || true
+          timeout 30 "$GODOT" --headless --quit-after 120 > /tmp/run.log 2>&1 || true
+          cat /tmp/import.log /tmp/run.log
+          if grep -E "SCRIPT ERROR|Parse Error" /tmp/import.log /tmp/run.log; then exit 1; fi
+
+      - name: Client and server movement agree
+        run: |
+          cd server
+          PARITY_OUT=/tmp/parity.txt go test -run WriteParity .
+          cd ../client
+          PARITY_OUT=/tmp/parity.txt timeout 300 "$GODOT" --headless -s tools/parity_check.gd | tee /tmp/parity.log
+          grep -q "rays:" /tmp/parity.log
+          ! grep -q MISMATCH /tmp/parity.log

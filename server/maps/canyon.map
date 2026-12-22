@@ -1,0 +1,65 @@
+# Canyon: long and narrow. Ridges run along both sides with ramps at the ends
+# and pads in the middle; a bridge high across the centre holds the railgun.
+name Canyon
+
+box -40 -1 -12  80 1 24
+box -41 0 -13   82 10 1
+box -41 0 12    82 10 1
+box -41 0 -12   1 10 24
+box 40 0 -12    1 10 24
+
+# ridges along both sides, with a gap in the middle
+box -30 0 8     25 3 4
+box 5 0 8       25 3 4
+box -30 0 -12   25 3 4
+box 5 0 -12     25 3 4
+ramp -36 0 8    6 3 4  +x
+ramp 30 0 8     6 3 4  -x
+ramp -36 0 -12  6 3 4  +x
+ramp 30 0 -12   6 3 4  -x
+
+# the bridge: walkways over the gaps, joined by a span across the canyon
+box -5 2.5 8    10 0.5 4
+box -5 2.5 -12  10 0.5 4
+box -2 2.5 -8   4 0.5 16
+
+# pads up to the ridges
+pad -16 0 4     2 0.3 2   0 13 5
+pad 14 0 -6     2 0.3 2   0 13 -5
+
+# teleporters from each end to the far ridge
+tele -39.5 0 -1  1.5 0.3 2   25 3 10
+tele 38 0 -1     1.5 0.3 2   -25 3 -10
+
+# cover in the canyon
+box -20 0 -2    2 1.5 4
+box 18 0 -2     2 1.5 4
+box -10 0 2     3 1.2 2
+box 7 0 -4      3 1.2 2
+
+item railgun 0 3 0
+item rockets -20 3 10
+item rockets 20 3 -10
+item health -30 0 0
+item health 30 0 0
+item health 10 0 6
+item health -10 0 -6
+item afterburner -34 0 6
+item overvolt 28 3 10
+terminal -20 3 -10 reveal
+
+# scoreboards on the end walls (the side walls are too close to read big letters)
+board -39.95 5 0 +x 0.9
+board 39.95 5 0 -x 0.9
+
+flag red -38 0 6
+flag blue 38 0 -6
+
+spawn -34 0 -4
+spawn 34 0 4
+spawn -25 0 0
+spawn 25 0 0
+spawn -12 0 -6
+spawn 12 0 6
+spawn 0 0 -3
+spawn -5 0 0

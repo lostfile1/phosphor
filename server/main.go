@@ -56,6 +56,7 @@ import (
 	crand "crypto/rand"
 	"encoding/binary"
 	"flag"
+	"fmt"
 	"log"
 	"math"
 	"math/rand"
@@ -144,15 +145,28 @@ type Server struct {
 	BotSkill int // 1 (easy) to 5 (hard)
 	botSeq   int
 
-	Name   string
-	master *net.UDPAddr
-	bans   map[string]string // fingerprint -> name
-	admins []string          // fingerprints (or their first 8+ characters)
-	banLog string
+	Name string
+
+	ExitWhenEmpty int // seconds with no people before the server shuts itself down; 0 = never
+	emptySince    time.Time
+	master        *net.UDPAddr
+	bans          map[string]string // fingerprint -> name
+	admins        []string          // fingerprints (or their first 8+ characters)
+	banLog        string
 }
 
-func NewServer(port int, m *Map, max int) (*Server, error) {
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
+func NewServer(port int, m *Map, max int) (*Server, error) { return NewServerAt("", port, m, max) }
+
+// NewServerAt listens on one address only ("" for all; "127.0.0.1" keeps the
+// server private to this computer, as Play Offline does).
+func NewServerAt(bind string, port int, m *Map, max int) (*Server, error) {
+	addr := &net.UDPAddr{Port: port}
+	if bind != "" {
+		if addr.IP = net.ParseIP(bind); addr.IP == nil {
+			return nil, fmt.Errorf("bad -bind address %q", bind)
+		}
+	}
+	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +633,16 @@ func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
 				}
 			}
 			s.step()
+			if s.ExitWhenEmpty > 0 {
+				if s.humans()+len(s.specs) > 0 {
+					s.emptySince = time.Time{}
+				} else if s.emptySince.IsZero() {
+					s.emptySince = time.Now()
+				} else if time.Since(s.emptySince) > time.Duration(s.ExitWhenEmpty)*time.Second {
+					log.Printf("nobody here for %d seconds: shutting down", s.ExitWhenEmpty)
+					return
+				}
+			}
 		}
 	}
 }
@@ -645,6 +669,8 @@ func main() {
 	bots := flag.Int("bots", 0, "fill the server with bots up to this many players")
 	botSkill := flag.Int("botskill", 3, "bot skill, 1 (easy) to 5 (hard)")
 	name := flag.String("name", "Phosphor server", "server name shown in the server list")
+	bind := flag.String("bind", "", "listen on this address only (127.0.0.1 keeps the server private to this computer)")
+	exitEmpty := flag.Int("exit-when-empty", 0, "shut down after this many seconds with nobody connected (0 = never)")
 	master := flag.String("master", "", "master server to appear on, host:port (see ../master)")
 	admins := flag.String("admins", "", "comma-separated key fingerprints allowed to use /commands in chat")
 	flag.Parse()
@@ -653,7 +679,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("%s: %v", *mapPath, err)
 	}
-	s, err := NewServer(*port, m, *max)
+	s, err := NewServerAt(*bind, *port, m, *max)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -687,6 +713,7 @@ func main() {
 	s.banLog = "bans.txt"
 	s.loadBans()
 	s.startMatch()
+	s.ExitWhenEmpty = *exitEmpty
 	log.Printf("%s on UDP port %d: %s on %q, %d player slots, %d maps in rotation", s.Name, *port, strings.ToUpper(*mode), m.Name, *max, len(s.maps))
 	log.Print("type help for admin commands")
 

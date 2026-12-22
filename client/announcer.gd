@@ -108,7 +108,12 @@ func _ready() -> void:
 
 
 ## Speaks a line. Lines queue up; if too many are waiting, new ones are dropped.
+var muted := false  # set while a replay skips ahead, so it does not chatter
+
+
 func say(text: String) -> void:
+	if muted:
+		return
 	if _queue.size() >= MAX_QUEUE:
 		return
 	var clean := ""

@@ -2,6 +2,7 @@ extends RefCounted
 ## The settings panel and the server browser.
 
 const Settings = preload("res://settings.gd")
+const Replay = preload("res://replay.gd")
 
 
 class UI:
@@ -42,6 +43,11 @@ class SettingsPanel extends PanelContainer:
 		quips.button_pressed = Settings.chatter
 		quips.toggled.connect(func(on: bool) -> void: Settings.chatter = on)
 		box.add_child(quips)
+		var rec := CheckBox.new()
+		rec.text = "Record matches for replays"
+		rec.button_pressed = Settings.record
+		rec.toggled.connect(func(on: bool) -> void: Settings.record = on)
+		box.add_child(rec)
 		var inv := CheckBox.new()
 		inv.text = "Invert mouse up and down"
 		inv.button_pressed = Settings.invert_y
@@ -213,3 +219,134 @@ class ServerBrowser extends PanelContainer:
 			addresses.append("%s:%d" % [ip, port])
 			list.add_item("%s   -   %s   -   %s   -   %d/%d" % [server_name, map_name, MODES[mode] if mode < 3 else "?", players, slots])
 		status.text = "%d server%s. Click one to join." % [addresses.size(), "" if addresses.size() == 1 else "s"] if addresses.size() > 0 else "No servers are listed right now"
+
+
+class OfflinePanel extends PanelContainer:
+	signal start(map_path: String, mode: String, bots: int, skill: int)
+	signal closed
+	const MODES := [["Free for all", "ffa"], ["Team deathmatch", "tdm"], ["Capture the flag", "ctf"]]
+	var maps := {}
+	var map_pick := OptionButton.new()
+	var mode_pick := OptionButton.new()
+	var bots := 5
+	var skill := 3
+
+	func _init(map_list: Dictionary) -> void:
+		maps = map_list
+		var margin := MarginContainer.new()
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, 18)
+		add_child(margin)
+		var box := VBoxContainer.new()
+		box.custom_minimum_size = Vector2(440, 0)
+		box.add_theme_constant_override("separation", 8)
+		margin.add_child(box)
+		UI.label(box, "PLAY OFFLINE", 26)
+		UI.label(box, "A private match against bots, on this computer only.", 14, Color(0.4, 0.7, 0.7))
+		var names: Array = maps.keys()
+		names.sort()
+		for n: String in names:
+			map_pick.add_item(n)
+		box.add_child(_row("Map", map_pick))
+		for m: Array in MODES:
+			mode_pick.add_item(m[0])
+		box.add_child(_row("Mode", mode_pick))
+		box.add_child(_row("Bots", _slider(0, 15, bots, func(v: float) -> void: bots = int(v))))
+		box.add_child(_row("Bot skill", _slider(1, 5, skill, func(v: float) -> void: skill = int(v))))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		box.add_child(row)
+		var go := Button.new()
+		go.text = "Start"
+		go.pressed.connect(func() -> void:
+			if map_pick.item_count > 0:
+				start.emit(maps[map_pick.get_item_text(map_pick.selected)], MODES[mode_pick.selected][1], bots, skill))
+		row.add_child(go)
+		var back := Button.new()
+		back.text = "Back"
+		back.pressed.connect(func() -> void: closed.emit())
+		row.add_child(back)
+
+	func _row(title: String, control: Control) -> HBoxContainer:
+		var row := HBoxContainer.new()
+		var l := UI.label(row, title, 14)
+		l.custom_minimum_size = Vector2(110, 0)
+		control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(control)
+		return row
+
+	func _slider(lo: int, hi: int, value: int, on_change: Callable) -> HBoxContainer:
+		var holder := HBoxContainer.new()
+		var s := HSlider.new()
+		s.min_value = lo
+		s.max_value = hi
+		s.step = 1
+		s.value = value
+		s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		holder.add_child(s)
+		var shown := UI.label(holder, str(value), 14)
+		shown.custom_minimum_size = Vector2(28, 0)
+		s.value_changed.connect(func(v: float) -> void:
+			shown.text = str(int(v))
+			on_change.call(v))
+		return holder
+
+
+class ReplayBrowser extends PanelContainer:
+	signal chosen(file_name: String)
+	signal closed
+	var list := ItemList.new()
+	var files: Array = []
+	var status: Label
+
+	func _init() -> void:
+		var margin := MarginContainer.new()
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, 18)
+		add_child(margin)
+		var box := VBoxContainer.new()
+		box.custom_minimum_size = Vector2(520, 0)
+		box.add_theme_constant_override("separation", 8)
+		margin.add_child(box)
+		UI.label(box, "REPLAYS", 26)
+		UI.label(box, "Matches you play are recorded (Settings can turn this off). The newest %d are kept." % Replay.KEEP, 14, Color(0.4, 0.7, 0.7))
+		list.custom_minimum_size = Vector2(0, 260)
+		list.item_activated.connect(_play)
+		box.add_child(list)
+		status = UI.label(box, "", 14, Color(1.0, 0.8, 0.3))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		box.add_child(row)
+		for def: Array in [["Watch", func() -> void: _play(_picked())], ["Delete", _delete], ["Show folder", func() -> void: OS.shell_open(ProjectSettings.globalize_path(Replay.DIR))], ["Back", func() -> void: closed.emit()]]:
+			var b := Button.new()
+			b.text = def[0]
+			b.pressed.connect(def[1])
+			row.add_child(b)
+		refresh()
+
+	func refresh() -> void:
+		list.clear()
+		files = Replay.list()
+		for f: String in files:
+			# 2026-12-21_18-40-02_crossfire.phr -> 2026-12-21 18:40  crossfire
+			var parts := f.get_basename().split("_")
+			var shown := f
+			if parts.size() >= 3:
+				shown = "%s  %s   %s" % [parts[0], parts[1].substr(0, 5).replace("-", ":"), " ".join(parts.slice(2))]
+			var kb := FileAccess.get_file_as_bytes(Replay.DIR.path_join(f)).size() / 1024
+			list.add_item("%s   (%d KB)" % [shown, kb])
+		status.text = "" if files.size() > 0 else "No recordings yet: play a match first."
+
+	func _picked() -> int:
+		var sel := list.get_selected_items()
+		return sel[0] if sel.size() > 0 else (0 if files.size() > 0 else -1)
+
+	func _play(i: int) -> void:
+		if i >= 0 and i < files.size():
+			chosen.emit(files[i])
+
+	func _delete() -> void:
+		var i := _picked()
+		if i >= 0 and i < files.size():
+			DirAccess.remove_absolute(Replay.DIR.path_join(files[i]))
+			refresh()

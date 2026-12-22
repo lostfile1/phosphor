@@ -40,7 +40,12 @@ func _ready() -> void:
 	add_child(_alarm)
 
 
+var muted := false  # set while a replay skips ahead
+
+
 func play(sound: String, pitch := 1.0) -> void:
+	if muted:
+		return
 	var p := _flat[_next_flat]
 	_next_flat = (_next_flat + 1) % _flat.size()
 	p.stream = sounds[sound]
@@ -50,6 +55,8 @@ func play(sound: String, pitch := 1.0) -> void:
 
 
 func play_at(sound: String, where: Vector3, pitch := 1.0) -> void:
+	if muted:
+		return
 	var p := _spatial[_next_spatial]
 	_next_spatial = (_next_spatial + 1) % _spatial.size()
 	p.stream = sounds[sound]

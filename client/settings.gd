@@ -22,6 +22,7 @@ static var voice := 1.0
 static var effects := 1.0
 static var music := 0.5
 static var chatter := true  # the announcer's dry remarks
+static var record := true   # record matches for replays
 static var nick := "player"
 static var address := "127.0.0.1:27960"
 static var master := "127.0.0.1:27950"
@@ -41,6 +42,7 @@ static func load_file() -> void:
 	effects = clampf(cfg.get_value("audio", "effects", effects), 0.0, 1.0)
 	music = clampf(cfg.get_value("audio", "music", music), 0.0, 1.0)
 	chatter = cfg.get_value("audio", "announcer_remarks", chatter)
+	record = cfg.get_value("player", "record_matches", record)
 	nick = str(cfg.get_value("player", "nickname", nick))
 	address = str(cfg.get_value("player", "last_server", address))
 	master = str(cfg.get_value("player", "master_server", master))
@@ -59,6 +61,7 @@ static func save_file() -> void:
 	cfg.set_value("audio", "effects", effects)
 	cfg.set_value("audio", "music", music)
 	cfg.set_value("audio", "announcer_remarks", chatter)
+	cfg.set_value("player", "record_matches", record)
 	cfg.set_value("player", "nickname", nick)
 	cfg.set_value("player", "last_server", address)
 	cfg.set_value("player", "master_server", master)

@@ -222,3 +222,26 @@ func TestSnapshotSize(t *testing.T) {
 		t.Fatal("important event was dropped in favour of shots")
 	}
 }
+
+// Play Offline starts a private server that cleans up after itself.
+func TestOfflineServer(t *testing.T) {
+	m := loadArena(t)
+	if _, err := NewServerAt("not-an-address", 0, m, 4); err == nil {
+		t.Fatal("a bad bind address should be refused")
+	}
+	srv, err := NewServerAt("127.0.0.1", 0, m, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := srv.conn.LocalAddr().(*net.UDPAddr).IP; !ip.IsLoopback() {
+		t.Fatalf("should listen on loopback only, got %v", ip)
+	}
+	srv.ExitWhenEmpty = 1
+	done := make(chan struct{})
+	go func() { srv.Run(make(chan struct{}), nil); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an empty offline server should shut itself down")
+	}
+}

@@ -1,5 +1,7 @@
 # Phosphor (working title)
 
+[![Tests](https://github.com/lostfile1/phosphor/actions/workflows/tests.yml/badge.svg)](https://github.com/lostfile1/phosphor/actions/workflows/tests.yml)
+
 Vector-style multiplayer arena shooter. Quake movement, and anything that moves
 fast leaves a glowing afterimage: speed makes you visible, standing still makes
 you fade. Firing also lights you up for a moment.
@@ -14,11 +16,29 @@ you fade. Firing also lights you up for a moment.
 | Power-ups, and a white-hot burn-in trail beside an ordinary one | The disco ball: colours cycle and the scoreboard walls count down |
 | ![End of the match: the winner, the map vote and the scores](docs/screenshots/vote.png) | ![The map editor](docs/screenshots/editor.png) |
 | End of a match: the winner, the map vote and the scores | The map editor |
+| ![Watching a replay from behind a player on Towers](docs/screenshots/replay.png) | ![The core and ring walkway on Reactor](docs/screenshots/reactor.png) |
+| Watching a replay, riding behind a player | Reactor: a tall core and a ring walkway |
 
 The screenshots come from bot matches rendered in software on a machine with
 no graphics card, so the glow is softer than it is on real hardware.
 
-What is in this build:
+## Download and play
+
+Get the zip for your system from the
+[Releases page](https://github.com/lostfile1/phosphor/releases), unpack it, and
+start the game: `Phosphor.x86_64` on Linux, `Phosphor.exe` on Windows,
+`Phosphor.app` on a Mac. Press **Play offline** to play against bots right
+away; nothing else needs installing. `HOW-TO-PLAY.txt` in the zip says how to
+host a server for friends.
+
+The downloads are not signed, so the first time:
+
+- Windows may show "Windows protected your PC": choose More info, then Run anyway.
+- macOS may say the app can't be opened: right-click Phosphor.app, choose Open,
+  then Open again. The servers in `server/` and `master/` may need the same
+  once (or `xattr -dr com.apple.quarantine .` in a terminal in that folder).
+
+## What is in this build
 
 - Go server and Godot client, up to 16 players
 - Quake-style movement: strafe-jumping, bunny hopping, jump pads, rocket jumps
@@ -42,17 +62,22 @@ What is in this build:
 - Power-ups: overvolt, afterburner, ghost and burn-in
 - A disco ball, taunts, a spectator mode, generated chip-tune music, and an
   announcer with a few dry remarks
-- Four maps: Test Arena, Crossfire, Towers and Pipeline
+- Seven maps: Test Arena, Bunker, Canyon, Crossfire, Pipeline, Reactor and Towers
+- Play Offline: one button starts a private match against bots
+- Replays: matches are recorded and can be watched back from any angle
+- Downloadable builds for Linux, Windows and macOS, and tests that run on every push
 - An in-game map editor
 
-## Run it
+## Run it from the source
 
 Needs Go 1.21 or newer and Godot 4.3 or newer.
 
 1. Server: in `server/`, run `go run .`
 2. Client: open `client/project.godot` in Godot and press Play, then Connect.
 
-To play alone, add bots: `go run . -bots 6`.
+To play alone, press Play offline in the menu: with Go installed it builds and
+starts the server for you (the first time takes a little while). Or start a
+server with bots yourself: `go run . -bots 6`.
 
 Server options:
 
@@ -71,6 +96,8 @@ Server options:
     -name "My server"      name in the server list
     -master host:27950     master server to appear on
     -admins fp1,fp2        key fingerprints allowed to use /commands in chat
+    -bind 127.0.0.1        listen on one address only (this keeps a server private to the computer)
+    -exit-when-empty 20    shut down after this many seconds with nobody connected
 
 ## Matches, modes and bots
 
@@ -85,12 +112,44 @@ seconds; clients fetch it automatically.
   base while your own flag is home. A carrier is always fully lit. Fragged
   carriers drop the flag; touch your own dropped flag to send it home, or it
   returns by itself after 20 seconds. A map needs `flag red` and `flag blue`
-  lines; without them a ctf server plays team deathmatch. Both shipped maps
-  have flags; `crossfire` was built for it.
+  lines; without them a ctf server plays team deathmatch. Every shipped map
+  has flags; `crossfire`, `pipeline` and `canyon` were built for it.
 - Bots fill the server up to `-bots` players and make room when people join.
   They roam between pickups, chase and circle enemies, pick weapons by range,
   and in capture the flag split into attackers, flag hunters and base guards.
   They do not use terminals. Their brain is `server/bots.go`.
+
+## Play offline
+
+The menu's **Play offline** asks for a map, a mode, how many bots and how good,
+then starts a private server on this computer (listening on 127.0.0.1 only,
+so nobody else can join) and connects to it. Leaving the match stops it; if
+the game is closed abruptly the server notices nobody is there and stops by
+itself 20 seconds later. Maps you made in the editor are on the list too.
+
+It looks for the server in a `server` folder next to the game (how the
+downloads are laid out), then in `../server` next to the project as a built
+program (`go build -o phosphor-server` there), then runs it from the source
+with Go. The code is `client/offline.gd`.
+
+## Replays
+
+Every match you play is recorded (Settings can turn this off) and the newest
+20 are kept. **Replays** in the menu lists them; pick one to watch it back:
+
+    Space          pause, or play again from the start at the end
+    Left / Right   skip back or forward 10 seconds
+    Up / Down      slower or faster (a quarter speed to four times)
+    Home           back to the start
+    Mouse          look; movement keys fly the camera
+    Left click     ride behind the next player; right click flies free again
+    Esc            frees the mouse, then Disconnect leaves
+
+A recording is what the server sent your game, so it shows everything you
+could have seen, and a ten-minute match takes about 4 MB. Recordings are
+stored in Godot's user data folder for Phosphor, under `replays` (the Show
+folder button opens it); `client/replay.gd` describes the file. A recording
+plays only in the version of the game that made it.
 
 ## Server list
 
@@ -309,6 +368,29 @@ Keep walls and floors at least 1 unit thick. Every size must be greater than
 zero, everything must sit within 4096 units of the origin, and a map file may
 be at most 512 KB; the server refuses a map that breaks these, with the line number.
 
+## Releases and tests
+
+`.github/workflows/tests.yml` runs on every push: the server and master server
+tests (with Go's race detector), a check that every client script loads in
+Godot 4.8, and the check that client and server movement agree.
+
+`.github/workflows/release.yml` builds the downloads. Push a version tag to
+publish a release:
+
+    git tag v0.1.0
+    git push origin v0.1.0
+
+Running the workflow by hand (Actions, Release, Run workflow) builds the same
+zips and attaches them to the run without publishing anything. Both use
+`scripts/build-release.sh`, which also works locally:
+
+    scripts/build-release.sh v0.1.0 /path/to/Godot_v4.8-stable_linux.x86_64
+
+It needs Go and Godot 4.8 with the 4.8 export templates installed, and writes
+`dist/phosphor-VERSION-linux.zip`, `-windows.zip` and `-macos.zip`. Each holds
+the game, the server with every map, the master server, this README and the
+license. The export settings are in `client/export_presets.cfg`.
+
 ## Code layout
 
 - `server/sim.go` and `client/sim.gd` are the same movement and map code in two
@@ -335,7 +417,8 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
   terminals and flags, `client/editor.gd` is the editor, `client/announcer.gd`
   the voice, `client/sfx.gd` the sound effects, `client/music.gd` the music,
   `client/vector_font.gd` the scoreboard lettering, `client/settings.gd` and
-  `client/panels.gd` the settings and server list.
+  `client/panels.gd` the menus (settings, server list, Play offline,
+  replays), `client/offline.gd` Play offline, `client/replay.gd` recordings.
 - `server/robust_test.go` holds the stress tests: random garbage packets,
   hostile view angles, broken maps, snapshot size, and a 45-minute unattended
   run across all modes and maps.

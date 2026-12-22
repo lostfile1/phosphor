@@ -1,0 +1,60 @@
+# Reactor: a big square room around a tall core. A ring walkway circles the
+# core halfway up; pads launch you onto the core, teleporters onto the ring.
+name Reactor
+
+box -30 -1 -30  60 1 60
+box -31 0 -31   62 12 1
+box -31 0 30    62 12 1
+box -31 0 -30   1 12 60
+box 30 0 -30    1 12 60
+
+# the core, and the ring walkway around it
+box -4 0 -4     8 8 8
+box -12 4 9     24 0.6 3
+box -12 4 -12   24 0.6 3
+box -12 4 -9    3 0.6 18
+box 9 4 -9      3 0.6 18
+
+# ramps up to the ring at two corners
+ramp 12 0 -12   6 4.6 3  -x
+ramp -18 0 9    6 4.6 3  +x
+
+# pads from the floor up onto the core
+pad -1 0 -7     2 0.3 2   0 21 2.2
+pad -1 0 5      2 0.3 2   0 21 -2.2
+
+# teleporters from the far corners onto the ring
+tele -28 0 -28  2 0.3 2   -10.5 4.6 0
+tele 26 0 26    2 0.3 2   10.5 4.6 0
+
+# cover on the floor
+box -20 0 -8    2 2 4
+box 18 0 4      2 2 4
+box -8 0 16     4 1.2 2
+box 4 0 -18     4 1.2 2
+
+item railgun 0 8 0
+item rockets 0 4.6 10.5
+item rockets 0 4.6 -10.5
+item health -20 0 0
+item health 20 0 0
+item health 0 0 20
+item health 0 0 -20
+item burnin 10.5 4.6 -6
+item ghost -24 0 24
+terminal -24 0 -12 blackout
+
+board 0 7 29.95 -z 1.5
+board 0 7 -29.95 +z 1.5
+
+flag red -26 0 0
+flag blue 26 0 0
+
+spawn -24 0 -20
+spawn 24 0 20
+spawn -20 0 24
+spawn 20 0 -24
+spawn -15 0 0
+spawn 15 0 0
+spawn 0 0 -24
+spawn 0 0 24

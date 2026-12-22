@@ -1,0 +1,58 @@
+# Bunker: a small map for duels and small games. Two halves split by walls with
+# doorways, a raised middle with the railgun, and a perch in two corners.
+name Bunker
+
+box -16 -1 -16  32 1 32
+box -17 0 -17   34 6 1
+box -17 0 16    34 6 1
+box -17 0 -16   1 6 32
+box 16 0 -16    1 6 32
+
+# the middle: a low platform with a ramp on each side
+box -3 0 -3     6 1.5 6
+ramp -7 0 -1.5  4 1.5 3  +x
+ramp 3 0 -1.5   4 1.5 3  -x
+
+# walls across the map with two doorways each
+box -16 0 -8    7 3 1
+box -5 0 -8     10 3 1
+box 9 0 -8      7 3 1
+box -16 0 7     7 3 1
+box -5 0 7      10 3 1
+box 9 0 7       7 3 1
+
+# pillars
+box -12 0 -3    1.5 3 1.5
+box 10.5 0 1.5  1.5 3 1.5
+
+# perches in two corners, with a pad up to each
+box 11 0 11     5 2 5
+box -16 0 -16   5 2 5
+pad 7 0 12      2 0.3 2   7 11 0
+pad -9 0 -14    2 0.3 2   -7 11 0
+
+item railgun 0 1.5 0
+item rockets 0 0 12
+item rockets 0 0 -12
+item health -13 0 12
+item health 13 0 -12
+item health 12 0 -2
+item health -12 0 4
+item overvolt 13.5 2 13.5
+item afterburner -13.5 2 -13.5
+terminal 0 0 -14 reveal
+
+board 0 4 15.95 -z 1
+board 0 4 -15.95 +z 1
+
+flag red -14 0 0
+flag blue 14 0 0
+
+spawn -6 0 -12
+spawn 6 0 12
+spawn -12 0 6
+spawn 12 0 -6
+spawn -6 0 12
+spawn 6 0 -12
+spawn -14 0 3
+spawn 14 0 -3

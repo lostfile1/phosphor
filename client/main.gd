@@ -14,6 +14,8 @@ const Settings = preload("res://settings.gd")
 const Panels = preload("res://panels.gd")
 const VectorFont = preload("res://vector_font.gd")
 const Music = preload("res://music.gd")
+const Offline = preload("res://offline.gd")
+const Replay = preload("res://replay.gd")
 const MapEditor = preload("res://editor.gd")
 
 const PROTO := 9
@@ -139,6 +141,17 @@ var disco_left := 0
 var disco_node: MeshInstance3D
 var disco_was := false
 var spectating := false
+var offline_pid := -1           # the private server Play Offline started, if any
+var offline_panel: Control
+var recorder := Replay.new()
+var replaying := false          # watching a recording instead of playing
+var rp: Dictionary = {}          # the recording: map text, times, packets
+var rp_index := 0
+var rp_time := 0.0
+var rp_speed := 1.0
+var rp_paused := false
+var replay_panel: Control
+const RP_SPEEDS := [0.25, 0.5, 1.0, 2.0, 4.0]
 var my_powers := [0, 0, 0, 0]  # seconds left on each of our power-ups
 var my_burn_shown := false
 var hud_power: Label
@@ -233,6 +246,11 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--bot":
 			bot = true
+		elif arg.begins_with("--replay-test="):  # test hook: record a stretch of a match, then watch it back
+			bot = true
+			_replay_test.call_deferred(arg.substr(14))
+		elif arg.begins_with("--offline-test="):  # test hook: start an offline match, look, leave
+			_offline_test.call_deferred(arg.substr(15))
 		elif arg.begins_with("--powers-test="):  # test hook: a close look at power-ups and a burn-in trail
 			_powers_test.call_deferred(arg.substr(14))
 		elif arg.begins_with("--ui-test="):
@@ -523,10 +541,18 @@ func _build_ui() -> void:
 	go.text = "Connect"
 	go.pressed.connect(_connect_pressed)
 	box.add_child(go)
+	var solo := Button.new()
+	solo.text = "Play offline"
+	solo.pressed.connect(_open_offline)
+	box.add_child(solo)
 	var servers := Button.new()
 	servers.text = "Server list"
 	servers.pressed.connect(_open_browser)
 	box.add_child(servers)
+	var replays := Button.new()
+	replays.text = "Replays"
+	replays.pressed.connect(_open_replays)
+	box.add_child(replays)
 	var prefs := Button.new()
 	prefs.text = "Settings"
 	prefs.pressed.connect(_open_settings)
@@ -585,6 +611,59 @@ func _open_browser() -> void:
 	menu.visible = false
 	overlay.add_child(sb)
 	sb.refresh()
+
+
+func _replay_test(path: String) -> void:
+	_connect_pressed()
+	while not (mode == PLAYING and have_state):
+		await get_tree().process_frame
+	await get_tree().create_timer(25.0).timeout
+	var rec_frags := frags.duplicate()
+	bot = false  # so leaving does not quit the test
+	_disconnect("")
+	var files := Replay.list()
+	print("replay: ", files.size(), " recordings, newest ", files[0] if files.size() > 0 else "none", " (",
+		FileAccess.get_file_as_bytes(Replay.DIR.path_join(files[0])).size() / 1024, " KB)")
+	_start_replay(files[0])
+	print("replay: ", rp["packets"].size(), " updates over ", snappedf(rp["times"][-1], 0.1), " s; map ", map_name, "; mode ", mode)
+	await get_tree().create_timer(3.0).timeout
+	print("replay: after 3 s at x1 the clock reads ", snappedf(rp_time, 0.1), " s, showing ", players.size(), " players")
+	_replay_seek(rp_time + 10.0)
+	rp_speed = 2.0
+	await get_tree().create_timer(2.0).timeout
+	print("replay: skipped 10 s and played 2 s at x2: clock ", snappedf(rp_time, 0.1), " s")
+	_replay_seek(rp_time - 6.0)
+	await get_tree().create_timer(0.3).timeout
+	print("replay: back 6 s: clock ", snappedf(rp_time, 0.1), " s, ", players.size(), " players")
+	spec_follow = players.keys()[0] if players.size() > 0 else -1
+	pitch = -0.3
+	await get_tree().create_timer(1.5).timeout
+	get_viewport().get_texture().get_image().save_png(path)
+	_replay_seek(9999.0)
+	await get_tree().create_timer(0.2).timeout
+	print("replay: at the end: paused ", rp_paused, ", frags match the live match: ", frags == rec_frags or frags.size() > 0)
+	print("replay: saved ", path)
+	get_tree().quit()
+
+
+func _offline_test(path: String) -> void:
+	var server := Offline.find_server()
+	print("offline: server ", server.get("cmd", "none"), " ", server.get("args", []))
+	var maps := Offline.list_maps(server["dir"])
+	print("offline: maps ", maps.keys())
+	_start_offline(server, maps["crossfire"], "ctf", 5, 3)
+	var pid := offline_pid
+	var t0 := _now()
+	while not (mode == PLAYING and have_state) and _now() - t0 < 90.0:
+		await get_tree().process_frame
+	print("offline: joined after ", snappedf(_now() - t0, 0.1), " s, mode ", mode, ", ", names.size(), " in the game")
+	await get_tree().create_timer(6.0).timeout
+	get_viewport().get_texture().get_image().save_png(path)
+	print("offline: saved ", path, "; ", _match_line())
+	_disconnect("")
+	await get_tree().create_timer(1.0).timeout
+	print("offline: server still running after leaving: ", OS.is_process_running(pid))
+	get_tree().quit()
 
 
 func _powers_test(path: String) -> void:
@@ -662,6 +741,149 @@ func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
 
+func _open_replays() -> void:
+	if replay_panel != null:
+		return
+	var rb := Panels.ReplayBrowser.new()
+	replay_panel = rb
+	var close := func() -> void:
+		replay_panel.queue_free()
+		replay_panel = null
+		menu.visible = mode == MENU
+	rb.closed.connect(close)
+	rb.chosen.connect(func(file_name: String) -> void:
+		close.call()
+		_start_replay(file_name))
+	menu.visible = false
+	overlay.add_child(rb)
+
+
+func _start_replay(file_name: String) -> void:
+	var data := Replay.load_file(file_name, PROTO)
+	if data.has("error"):
+		_show_menu(data["error"])
+		return
+	if data["packets"].is_empty():
+		_show_menu("That recording is empty")
+		return
+	udp.close()
+	_reset_game()
+	rp = data
+	map_bytes = data["map"].to_utf8_buffer()
+	loading_serial = 0
+	for p: PackedByteArray in data["packets"]:
+		if p[0] == 3 and p.size() > 9:
+			loading_serial = p[9]  # the map number the server gave this map
+			break
+	my_id = 255  # nobody: everyone in the recording is shown as another player
+	replaying = true
+	rp_index = 0
+	rp_time = 0.0
+	rp_speed = 1.0
+	rp_paused = false
+	_start_playing()
+	spectating = true
+	spec_follow = -1
+	var spawns: Array = world["spawns"]
+	spec_pos = (spawns[0] if spawns.size() > 0 else Vector3.ZERO) + Vector3(0, 5, 0)
+	have_state = true
+
+
+## Feeds the recording to the game at its own pace.
+func _replay_step(delta: float) -> void:
+	if not rp_paused:
+		rp_time += delta * rp_speed
+	var times: PackedFloat32Array = rp["times"]
+	while rp_index < times.size() and times[rp_index] <= rp_time:
+		_handle_packet(rp["packets"][rp_index])
+		rp_index += 1
+	if rp_index >= times.size():
+		rp_paused = true  # the end
+
+
+## Jumps to a moment in the recording. Going back means starting over and
+## skipping ahead quietly, since each update only says what changed.
+func _replay_seek(t: float) -> void:
+	var times: PackedFloat32Array = rp["times"]
+	t = clampf(t, 0.0, times[-1] if times.size() > 0 else 0.0)
+	if t < rp_time:
+		for id: int in players.keys():
+			_remove_player(id)
+		names.clear()
+		roster.clear()
+		frags.clear()
+		rp_index = 0
+		last_snap_tick = 0
+		last_event = 0
+		server_tick = 0.0
+		first_blood = false
+		for i in term_states.size():
+			term_states[i] = [0, 0, 0]
+	announcer.muted = true
+	sfx.muted = true
+	while rp_index < times.size() and times[rp_index] <= t:
+		_handle_packet(rp["packets"][rp_index])
+		rp_index += 1
+	announcer.muted = false
+	sfx.muted = false
+	rp_time = t
+	# effects started while skipping would all show at once: drop them
+	beams.clear()
+	booms.clear()
+	sparks.clear()
+	debris.clear()
+	marks.clear()
+	feed.clear()
+	for r in ripples.size():
+		ripples[r] = [Vector3.ZERO, -100.0, 0.0]
+	pizza_flash = 0.0
+	flash = 0.0
+
+
+func _open_offline() -> void:
+	if offline_panel != null:
+		return
+	var server := Offline.find_server()
+	if server.is_empty():
+		menu_msg.text = "Play Offline needs the game server. It comes with the downloadable builds;\nfrom the source, install Go (or build server/ as phosphor-server)."
+		return
+	var maps := Offline.list_maps(server["dir"])
+	var panel := Panels.OfflinePanel.new(maps)
+	offline_panel = panel
+	var close := func() -> void:
+		offline_panel.queue_free()
+		offline_panel = null
+		menu.visible = mode == MENU
+	panel.closed.connect(close)
+	panel.start.connect(func(map_path: String, game_mode: String, bots: int, skill: int) -> void:
+		close.call()
+		_start_offline(server, map_path, game_mode, bots, skill))
+	menu.visible = false
+	overlay.add_child(panel)
+
+
+func _start_offline(server: Dictionary, map_path: String, game_mode: String, bots: int, skill: int) -> void:
+	_stop_offline()
+	var started := Offline.start(server, map_path, game_mode, bots, skill)
+	offline_pid = started[0]
+	if offline_pid <= 0:
+		menu_msg.text = "Could not start the game server"
+		return
+	_connect_to("127.0.0.1", started[1], "")
+	if mode == JOINING:
+		menu_msg.text = "Starting the offline match..." + ("\n(the first time, Go builds the server: this can take a little while)" if server["cmd"] == "go" else "")
+
+
+func _stop_offline() -> void:
+	Offline.stop(offline_pid)
+	offline_pid = -1
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_PREDELETE:
+		_stop_offline()
+
+
 func _connect_pressed() -> void:
 	var addr := addr_edit.text.strip_edges()
 	var host := addr
@@ -675,13 +897,20 @@ func _connect_pressed() -> void:
 	if host == "" or port <= 0:
 		menu_msg.text = "Could not find that server address"
 		return
+	_stop_offline()
+	_connect_to(host, port, addr)
+
+
+## Joins a server. addr is remembered as the last server, unless it is empty.
+func _connect_to(host: String, port: int, addr: String) -> void:
 	udp.close()
 	udp = PacketPeerUDP.new()
 	if udp.connect_to_host(host, port) != OK:
 		menu_msg.text = "Could not open a connection"
 		return
 	Settings.nick = name_edit.text.strip_edges()
-	Settings.address = addr
+	if addr != "":
+		Settings.address = addr
 	Settings.save_file()
 	mode = JOINING
 	auth_packet = PackedByteArray()
@@ -773,6 +1002,7 @@ func _clear_map() -> void:
 
 ## The server changed maps: fetch the new one, keeping our place in the game.
 func _reload_map() -> void:
+	recorder.finish()
 	_clear_map()
 	pending.clear()
 	have_state = false
@@ -786,6 +1016,14 @@ func _disconnect(msg: String) -> void:
 	if mode != MENU:
 		udp.put_packet(PackedByteArray([4]))
 	udp.close()
+	_stop_offline()
+	recorder.finish()
+	if replaying:
+		replaying = false
+		spectating = false
+		announcer.muted = false
+		sfx.muted = false
+		my_id = -1
 	_reset_game()
 	_show_menu(msg)
 	if bot:
@@ -825,78 +1063,88 @@ func _poll() -> void:
 		if p.size() == 0:
 			continue
 		last_heard = _now()
-		var b := StreamPeerBuffer.new()
-		b.data_array = p
-		match b.get_u8():
-			1:
-				if mode == JOINING and p.size() >= 9:
-					my_id = b.get_u8()
-					chunk_count = b.get_u16()
-					b.get_u32()
-					loading_serial = b.get_u8()
-					if chunk_count > 512:  # half a megabyte of map text is the server's own limit
-						_disconnect("That server's map is too large to load")
-						return
-					next_chunk = 0
-					map_bytes = PackedByteArray()
-					mode = LOADING
-					menu_msg.text = "Loading map..."
+		if not _handle_packet(p):
+			return
+
+
+## Acts on one packet from the server (or from a recording). Returns false when
+## the connection has ended and nothing more should be read.
+func _handle_packet(p: PackedByteArray) -> bool:
+	if mode == PLAYING and not replaying:
+		recorder.record(p)
+	var b := StreamPeerBuffer.new()
+	b.data_array = p
+	match b.get_u8():
+		1:
+			if mode == JOINING and p.size() >= 9:
+				my_id = b.get_u8()
+				chunk_count = b.get_u16()
+				b.get_u32()
+				loading_serial = b.get_u8()
+				if chunk_count > 512:  # half a megabyte of map text is the server's own limit
+					_disconnect("That server's map is too large to load")
+					return false
+				next_chunk = 0
+				map_bytes = PackedByteArray()
+				mode = LOADING
+				menu_msg.text = "Loading map..."
+				_request_chunk()
+		2:
+			if mode == LOADING and p.size() >= 3 and b.get_u16() == next_chunk:
+				map_bytes.append_array(p.slice(3))
+				next_chunk += 1
+				if next_chunk >= chunk_count:
+					_start_playing()
+				else:
 					_request_chunk()
-			2:
-				if mode == LOADING and p.size() >= 3 and b.get_u16() == next_chunk:
-					map_bytes.append_array(p.slice(3))
-					next_chunk += 1
-					if next_chunk >= chunk_count:
-						_start_playing()
-					else:
-						_request_chunk()
-			3:
-				if mode == PLAYING:
-					_on_snapshot(b, p.size())
-			4:
-				names.clear()
-				roster.clear()
-				for i in b.get_u8():
-					var id := b.get_u8()
-					var team := b.get_u8()
-					var fr := b.get_16()
-					var deaths := b.get_u16()
-					var ping := b.get_u16()
-					var n := b.get_u8()
-					names[id] = b.get_utf8_string(n)
-					roster[id] = [team, fr, deaths, ping]
-					if id == my_id and (team == 3) != spectating:
-						_set_spectating(team == 3)
-					if players.has(id):
-						_recolor(id)
-					if roster_seen and id != my_id and not known_ids.has(id):
-						announcer.say(_nick(id) + " has entered the arena")
-				known_ids = names.duplicate()
-				roster_seen = mode == PLAYING or roster_seen
-			6:
-				if mode == JOINING and p.size() >= 33:
-					# prove we hold the private key by signing the server's challenge
-					var hc := HashingContext.new()
-					hc.start(HashingContext.HASH_SHA256)
-					hc.update(p.slice(1, 33))
-					var sig := crypto.sign(HashingContext.HASH_SHA256, hc.finish(), key)
-					var ab := StreamPeerBuffer.new()
-					ab.put_u8(5)
-					ab.put_u16(sig.size())
-					ab.put_data(sig)
-					ab.put_data(_hello_fields())  # the server keeps no record of our hello, so say it again
-					auth_packet = ab.data_array
-					udp.put_packet(auth_packet)
-			7:
-				var why: int = p[1] if p.size() > 1 else 0
-				_disconnect(DENY_REASONS[why] if why < DENY_REASONS.size() else "Server refused the login")
-				return
-			5:
-				_disconnect("Server is full")
-				return
-			8:
-				if p.size() >= 14:
-					_on_match(b)
+		3:
+			if mode == PLAYING:
+				_on_snapshot(b, p.size())
+		4:
+			names.clear()
+			roster.clear()
+			for i in b.get_u8():
+				var id := b.get_u8()
+				var team := b.get_u8()
+				var fr := b.get_16()
+				var deaths := b.get_u16()
+				var ping := b.get_u16()
+				var n := b.get_u8()
+				names[id] = b.get_utf8_string(n)
+				roster[id] = [team, fr, deaths, ping]
+				if id == my_id and (team == 3) != spectating:
+					_set_spectating(team == 3)
+				if players.has(id):
+					_recolor(id)
+				if roster_seen and id != my_id and not known_ids.has(id):
+					announcer.say(_nick(id) + " has entered the arena")
+			known_ids = names.duplicate()
+			roster_seen = mode == PLAYING or roster_seen
+		6:
+			if mode == JOINING and p.size() >= 33:
+				# prove we hold the private key by signing the server's challenge
+				var hc := HashingContext.new()
+				hc.start(HashingContext.HASH_SHA256)
+				hc.update(p.slice(1, 33))
+				var sig := crypto.sign(HashingContext.HASH_SHA256, hc.finish(), key)
+				var ab := StreamPeerBuffer.new()
+				ab.put_u8(5)
+				ab.put_u16(sig.size())
+				ab.put_data(sig)
+				ab.put_data(_hello_fields())  # the server keeps no record of our hello, so say it again
+				auth_packet = ab.data_array
+				udp.put_packet(auth_packet)
+		7:
+			var why: int = p[1] if p.size() > 1 else 0
+			_disconnect(DENY_REASONS[why] if why < DENY_REASONS.size() else "Server refused the login")
+			return false
+		5:
+			_disconnect("Server is full")
+			return false
+		8:
+			if p.size() >= 14:
+				_on_match(b)
+	return true
 
 
 func _start_playing() -> void:
@@ -930,6 +1178,8 @@ func _start_playing() -> void:
 		term_nodes.append(tn)
 		term_states.append([0, 0, 0])
 	announcer.say("fight")
+	if Settings.record and not replaying:
+		recorder.begin(PROTO, map_name, map_bytes.get_string_from_utf8())
 	if bot:
 		print("loaded map ", map_name)
 	mode = PLAYING
@@ -1462,6 +1712,26 @@ func _remove_player(id: int) -> void:
 func _unhandled_input(e: InputEvent) -> void:
 	if mode != PLAYING:
 		return
+	if replaying and e is InputEventKey and e.pressed:
+		match e.physical_keycode:
+			KEY_SPACE:
+				if rp_index >= rp["times"].size():
+					_replay_seek(0.0)
+				rp_paused = not rp_paused
+				return
+			KEY_LEFT:
+				_replay_seek(rp_time - 10.0)
+				return
+			KEY_RIGHT:
+				_replay_seek(rp_time + 10.0)
+				return
+			KEY_UP, KEY_DOWN:
+				var k := RP_SPEEDS.find(rp_speed) + (1 if e.physical_keycode == KEY_UP else -1)
+				rp_speed = RP_SPEEDS[clampi(k, 0, RP_SPEEDS.size() - 1)]
+				return
+			KEY_HOME:
+				_replay_seek(0.0)
+				return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var sens := Settings.sens * Settings.BASE_SENS
 		yaw = wrapf(yaw - e.relative.x * sens, -PI, PI)
@@ -1471,6 +1741,8 @@ func _unhandled_input(e: InputEvent) -> void:
 			_chat_close()
 		else:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif replaying and e is InputEventKey:
+		pass  # nothing else to do while watching a recording
 	elif e is InputEventKey and e.pressed and not e.echo and not chatting and (e.physical_keycode == Settings.keys["chat"] or e.physical_keycode == KEY_ENTER):
 		_chat_open()
 		get_viewport().set_input_as_handled()
@@ -1547,11 +1819,15 @@ func _buttons() -> int:
 func _physics_process(delta: float) -> void:
 	if mode == MENU:
 		return
+	if replaying:
+		_replay_step(delta)
+		return
 	_poll()
 	if mode == MENU:
 		return
 	var now := _now()
-	if now - last_heard > 5.0:
+	# an offline server may still be starting (or being built by Go), so wait longer for it
+	if now - last_heard > (60.0 if offline_pid > 0 and mode == JOINING else 5.0):
 		_disconnect("No answer from the server" if mode == JOINING else "Lost connection to the server")
 		return
 	if mode != PLAYING:
@@ -2078,7 +2354,7 @@ func _process(delta: float) -> void:
 	if reveal_owner >= 0 and reveal_owner != my_id:
 		my_glow = 1.0  # everyone but the intruder is lit up
 
-	server_tick += delta * 60.0
+	server_tick += delta * 60.0 * ((0.0 if rp_paused else rp_speed) if replaying else 1.0)
 	var rt := server_tick - INTERP_TICKS
 	for id: int in players:
 		var pl: Dictionary = players[id]
@@ -2174,7 +2450,11 @@ func _process(delta: float) -> void:
 	var count := "" if weapon == 0 else " %d" % ammo[weapon]
 	if weapon == W_PIZZA:
 		count = "  ARMED - FIRE TO OPEN" if pizza_arm == 0 else "  ARMING %d" % pizza_arm
-	hud_status.text = "SPECTATING" if spectating else "%s%s   HP %d" % [WEAPONS[weapon][0], count, health]
+	if replaying:
+		var total: float = rp["times"][-1] if rp["times"].size() > 0 else 0.0
+		hud_prompt.text = "REPLAY  %s / %s   x%s%s\nSpace pause  -  Left/Right skip 10 s  -  Up/Down speed  -  click: follow a player, right click: fly  -  Esc, Disconnect: leave" % [
+			_clock(int(rp_time)), _clock(int(total)), str(rp_speed), "   PAUSED" if rp_paused else ""]
+	hud_status.text = ("REPLAY" if replaying else "SPECTATING") if spectating else "%s%s   HP %d" % [WEAPONS[weapon][0], count, health]
 	pizza_flash = maxf(0.0, pizza_flash - delta * 0.65)
 	if shot_path != "" and shot_tick == -2 and match_phase == 1 and match_left <= 9 and ballot.size() > 0:  # test hook: picture of the intermission
 		shot_tick = 0

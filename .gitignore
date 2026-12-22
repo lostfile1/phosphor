@@ -3,3 +3,6 @@ server/bans.txt
 server/server
 master/master
 *.import
+dist/
+server/phosphor-server
+server/phosphor-server.exe
