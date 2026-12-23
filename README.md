@@ -380,6 +380,10 @@ publish a release:
     git tag v0.1.0
     git push origin v0.1.0
 
+Or make the release on GitHub: Releases, Draft a new release, type a new tag
+such as v0.1.0, Publish. The workflow then builds the zips and adds them to
+that release, which takes about five minutes.
+
 Running the workflow by hand (Actions, Release, Run workflow) builds the same
 zips and attaches them to the run without publishing anything. Both use
 `scripts/build-release.sh`, which also works locally:

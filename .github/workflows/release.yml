@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build the downloads and publish them as a GitHub
-# release. Running it by hand (Actions > Release > Run workflow) builds the same
+# Push a tag such as v0.1.0, or publish a release with a new tag on GitHub's
+# website, to build the downloads and attach them to that release. Running it by hand (Actions > Release > Run workflow) builds the same
 # downloads and attaches them to the run without publishing anything.
 on:
   push:
@@ -55,4 +55,11 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Phosphor $GITHUB_REF_NAME" --generate-notes
+        # the release may already exist if it was made on GitHub's website, which
+        # also creates the tag: then just add the downloads to it
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Phosphor $GITHUB_REF_NAME" --generate-notes
+          fi
