@@ -218,7 +218,7 @@ func TestNetworkPrediction(t *testing.T) {
 			out = binary.LittleEndian.AppendUint32(out, r.Seq)
 			out = binary.LittleEndian.AppendUint32(out, math.Float32bits(float32(r.Yaw)))
 			out = binary.LittleEndian.AppendUint32(out, 0)
-			out = append(out, r.Buttons, 0, 0, 0, 0, 0, 0)
+			out = append(out, r.Buttons, 0, 0, 0, 0, 0, 0, 0)
 		}
 		conn.Write(out)
 	}

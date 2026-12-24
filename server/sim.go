@@ -120,6 +120,7 @@ type Input struct {
 	Weapon   uint8
 	ViewTick float64
 	Speed    float64 // run-speed multiplier (the afterburner); 0 means normal
+	Tick     uint32  // the tick the client predicted this input on (moving platforms); 0 = the server's own
 }
 
 func ParseMap(text string) (*Map, error) {

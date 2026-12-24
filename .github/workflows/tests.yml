@@ -18,6 +18,12 @@ jobs:
       - name: Server tests
         run: cd server && go vet ./... && go test -race ./...
 
+      - name: Three hours of game time, fast-forwarded
+        run: cd server && SOAK=1 go test -run LongSoak -v .
+
+      - name: Test tools build
+        run: cd tools/badnet && go vet . && go build .
+
       - name: Master server tests
         run: cd master && go vet ./... && go test ./...
 

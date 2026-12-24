@@ -119,5 +119,7 @@ static func down(action: String) -> bool:
 
 static func key_name(action: String) -> String:
 	var code: int = keys[action]
+	if DisplayServer.get_name() == "headless":  # no keyboard layout to ask (tests, servers)
+		return OS.get_keycode_string(code)
 	var shown := DisplayServer.keyboard_get_keycode_from_physical(code)
 	return OS.get_keycode_string(shown if shown != 0 else code)

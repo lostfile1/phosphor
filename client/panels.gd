@@ -31,7 +31,7 @@ class SettingsPanel extends PanelContainer:
 		margin.add_child(outer)
 		UI.label(outer, "SETTINGS", 26)
 		var tabs := TabContainer.new()
-		tabs.custom_minimum_size = Vector2(560, 400)
+		tabs.custom_minimum_size = Vector2(560, 300)  # pages scroll; this keeps the panel inside a small window
 		outer.add_child(tabs)
 		var page := func(title: String) -> VBoxContainer:
 			var scroll := ScrollContainer.new()
@@ -266,8 +266,8 @@ class ServerBrowser extends PanelContainer:
 			var mode := b.get_u8()
 			var locked := mode & 0x80 != 0  # needs a password
 			mode &= 0x7f
-			var server_name := b.get_utf8_string(b.get_u8())
-			var map_name := b.get_utf8_string(b.get_u8())
+			var server_name := b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes()))
+			var map_name := b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes()))
 			addresses.append("%s:%d" % [ip, port])
 			list.add_item("%s%s   -   %s   -   %s   -   %d/%d" % ["[password] " if locked else "", server_name, map_name, MODES[mode] if mode < 3 else "?", players, slots])
 		status.text = "%d server%s. Click one to join." % [addresses.size(), "" if addresses.size() == 1 else "s"] if addresses.size() > 0 else "No servers are listed right now"

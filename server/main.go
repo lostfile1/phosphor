@@ -71,12 +71,16 @@ import (
 )
 
 const (
-	Proto     = 10
+	Proto     = 11
 	ChunkSize = 1000
 	Timeout   = 6 * time.Second
 
 	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat, CTaunt, CSpec                = 1, 2, 3, 4, 5, 6, 7, 8, 9
 	SWelcome, SMapChunk, SSnap, SRoster, SFull, SChallenge, SDenied, SMatch, SNotice = 1, 2, 3, 4, 5, 6, 7, 8, 9
+
+	// one input in an INPUT packet: seq u32, yaw f32, pitch f32, buttons u8, weapon u8,
+	// view tick u32 + 1/256ths u8, predicted tick as an offset from the view tick i8
+	InputSize = 20
 )
 
 type Client struct {
@@ -197,7 +201,7 @@ func (s *Server) useMap(m *Map) {
 	s.mapSerial++
 	s.resetFlags()
 	for _, c := range s.clients {
-		c.queue = nil
+		c.queue, c.ack = nil, c.newest // dropped inputs count as done, so late copies never run
 		s.spawn(c)
 	}
 }
@@ -316,11 +320,11 @@ func (s *Server) handle(p packet) {
 			return
 		}
 		n := int(d[1])
-		if len(d) < 2+n*19 {
+		if len(d) < 2+n*InputSize {
 			return
 		}
 		for i := 0; i < n; i++ {
-			o := 2 + i*19
+			o := 2 + i*InputSize
 			in := Input{
 				Seq:      binary.LittleEndian.Uint32(d[o:]),
 				Yaw:      float64(math.Float32frombits(binary.LittleEndian.Uint32(d[o+4:]))),
@@ -329,7 +333,9 @@ func (s *Server) handle(p packet) {
 				Weapon:   d[o+13],
 				ViewTick: float64(binary.LittleEndian.Uint32(d[o+14:])) + float64(d[o+18])/256,
 			}
-			if in.Seq <= c.newest || math.IsNaN(in.Yaw) || math.IsInf(in.Yaw, 0) || math.IsNaN(in.Pitch) || math.IsInf(in.Pitch, 0) {
+			// the tick the client predicted this input on, as an offset from its view tick
+			in.Tick = uint32(int64(in.ViewTick) + int64(int8(d[o+19])))
+			if in.Seq <= c.ack || math.IsNaN(in.Yaw) || math.IsInf(in.Yaw, 0) || math.IsNaN(in.Pitch) || math.IsInf(in.Pitch, 0) {
 				continue
 			}
 			// Never trust angles from the network: a wild pitch would give shots and
@@ -339,8 +345,19 @@ func (s *Server) handle(p packet) {
 			if in.Buttons != 0 || len(c.queue) > 0 && math.Abs(in.Yaw-c.queue[len(c.queue)-1].Yaw) > 0.002 {
 				c.active = s.tick
 			}
-			c.newest = in.Seq
-			c.queue = append(c.queue, in)
+			if in.Seq > c.newest {
+				c.newest = in.Seq
+				c.queue = append(c.queue, in)
+				continue
+			}
+			// arrived late, after a newer packet: slot it in if it has not run or been queued yet
+			at := sort.Search(len(c.queue), func(k int) bool { return c.queue[k].Seq >= in.Seq })
+			if at < len(c.queue) && c.queue[at].Seq == in.Seq {
+				continue
+			}
+			c.queue = append(c.queue, Input{})
+			copy(c.queue[at+1:], c.queue[at:])
+			c.queue[at] = in
 		}
 		if len(c.queue) > 30 {
 			c.queue = c.queue[len(c.queue)-30:]
@@ -375,11 +392,9 @@ func (s *Server) setSpectator(key string, watch bool) {
 			return
 		}
 		s.dropFlag(c)
-		if s.pizza.state == PizzaHeld && s.pizza.who == c.id {
-			s.pizza = pizzaState{}
-		}
+		s.dropPizza(c)
 		delete(s.clients, key)
-		c.queue, c.team = nil, 0
+		c.queue, c.ack, c.team = nil, c.newest, 0
 		s.specs[key] = c
 		s.sendRoster()
 	} else if c := s.specs[key]; c != nil && !watch {
@@ -413,6 +428,7 @@ func (s *Server) drop(key, why string) {
 	c := s.clients[key]
 	if c != nil {
 		s.dropFlag(c)
+		s.dropPizza(c)
 		delete(s.clients, key)
 	} else if c = s.specs[key]; c != nil {
 		delete(s.specs, key)
@@ -505,7 +521,13 @@ func (s *Server) step() {
 				c.credit--
 				if playing { // during the intermission everyone is frozen
 					in.Speed = s.speedOf(c)
-					StepAt(&c.st, in, s.m, grav, s.tick)
+					// move on the tick the client predicted, so moving platforms are where it
+					// expected even when packets arrive unevenly; within half a second of now
+					t := s.tick
+					if in.Tick+30 >= s.tick && in.Tick <= s.tick+30 && in.Tick != 0 {
+						t = in.Tick
+					}
+					StepAt(&c.st, in, s.m, grav, t)
 					s.fire(c, in)
 				}
 				c.ack = in.Seq

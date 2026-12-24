@@ -87,7 +87,7 @@ func (s *Server) startMatch() {
 		c.team = 0
 	}
 	for _, c := range s.clients {
-		c.frags, c.deaths, c.queue = 0, 0, nil
+		c.frags, c.deaths, c.queue, c.ack = 0, 0, nil, c.newest
 		c.team = s.pickTeam()
 		s.spawn(c)
 	}
@@ -264,7 +264,7 @@ func (s *Server) stepFlags() {
 		switch f.state {
 		case FlagCarried:
 			c := s.byID(f.carrier)
-			if c == nil {
+			if c == nil || c.team < 1 || c.team > 2 {
 				f.state, f.returnAt = FlagDropped, s.tick+FlagReturnTicks
 				continue
 			}
@@ -285,8 +285,8 @@ func (s *Server) stepFlags() {
 			fallthrough
 		case FlagHome:
 			for _, c := range s.clients {
-				if !touching(c, f.pos) {
-					continue
+				if c.team < 1 || c.team > 2 || !touching(c, f.pos) {
+					continue // only red and blue players touch flags
 				}
 				if c.team != own {
 					f.state, f.carrier = FlagCarried, c.id

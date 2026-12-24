@@ -432,8 +432,24 @@ be at most 512 KB; the server refuses a map that breaks these, with the line num
 ## Releases and tests
 
 `.github/workflows/tests.yml` runs on every push: the server and master server
-tests (with Go's race detector), a check that every client script loads in
-Godot 4.8, and the check that client and server movement agree.
+tests (with Go's race detector), three hours of bot matches fast-forwarded
+through every map and mode with admin commands mixed in, a check that every
+client script loads in Godot 4.8, and the check that client and server
+movement agree.
+
+More testing tools, for running by hand:
+
+- Fuzzing: `go test -fuzz FuzzPackets` (or `FuzzParseMap`, `FuzzCommand`) in
+  `server/` throws random packets, maps or admin commands at the server.
+- A bad connection: `tools/badnet` is a proxy that adds delay, jitter, packet
+  loss, duplicates and (with `-corrupt`) damaged packets. Run
+  `go run . -delay 100ms -jitter 60ms -loss 0.08` in it and connect the game
+  to `127.0.0.1:27999`.
+- Test clients: the game run with `-- --bot` plays by itself and prints its
+  position, prediction corrections, node count and memory every second;
+  `-- --chaos` also chats, taunts, votes, switches weapons, breaches
+  terminals and drops in and out of spectating; `-- --server=host:port`
+  picks the server.
 
 `.github/workflows/release.yml` builds the downloads. Push a version tag to
 publish a release:

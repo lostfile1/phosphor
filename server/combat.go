@@ -234,12 +234,7 @@ func (s *Server) damage(victim, attacker *Client, dmg int, weapon uint8) {
 	}
 	s.dropFlag(victim)
 	s.event([]byte{EvKill, aid, victim.id, weapon})
-	if s.pizza.state == PizzaHeld && s.pizza.who == victim.id {
-		// the Pizza Box falls where its holder died, for anyone to grab
-		s.pizza = pizzaState{state: PizzaGround, pos: victim.st.Pos, until: s.tick + PizzaStayTicks}
-		s.pizza.pos[1] -= HalfH
-		s.event([]byte{EvPizzaSpawn})
-	}
+	s.dropPizza(victim)
 	s.spawn(victim)
 }
 
@@ -579,7 +574,7 @@ func (s *Server) stepPizza() {
 		}
 	case PizzaHeld:
 		if s.byID(pz.who) == nil {
-			pz.state = PizzaNone // holder left the game
+			pz.state = PizzaNone // holder vanished without dropping it (should not happen)
 		}
 	}
 }
@@ -674,4 +669,21 @@ func (s *Server) discoBytes() []byte {
 		left = int(d.until-s.tick+TickRate-1) / TickRate
 	}
 	return append(put3([]byte{d.state}, d.pos), uint8(min(left, 255)))
+}
+
+// dropPizza: if c holds the Pizza Box, it falls to the floor where they are,
+// for anyone to grab. Called when the holder dies, starts watching or leaves.
+func (s *Server) dropPizza(c *Client) {
+	if s.pizza.state != PizzaHeld || s.pizza.who != c.id {
+		return
+	}
+	pos := c.st.Pos
+	pos[1] -= HalfH
+	if t := s.m.rayWorld(pos, [3]float64{0, -1, 0}, 60, s.tick); t < 60 {
+		pos[1] -= t // down to the floor, so it never hangs out of reach in the air
+	} else if len(s.m.Spawns) > 0 {
+		pos = s.m.Spawns[rand.Intn(len(s.m.Spawns))] // over a pit: back to a spawn point
+	}
+	s.pizza = pizzaState{state: PizzaGround, pos: pos, until: s.tick + PizzaStayTicks}
+	s.event([]byte{EvPizzaSpawn})
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"flag"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -228,5 +229,38 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 	if v := flag.Lookup("motd").Value.String(); v != "Welcome to Phosphor. Be nice." {
 		t.Fatalf("motd %q", v)
+	}
+}
+
+// The Pizza Box is never lost when its holder starts watching or leaves: it
+// drops to the floor below them.
+func TestPizzaDropsWhenHolderGoes(t *testing.T) {
+	m, err := ParseMap("box -20 -1 -20 40 1 40\nspawn 0 0 0\nspawn 5 0 5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(0, m, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.conn.Close()
+	srv.startMatch()
+	for _, how := range []string{"watch", "leave"} {
+		c := &Client{id: 0, name: "holder", health: MaxHealth, heard: time.Now().Add(time.Hour)}
+		srv.join("holder", c)
+		c.st.Pos = [3]float64{3, 6 + HalfH, 4} // in the air, 6 m up
+		srv.pizza = pizzaState{state: PizzaHeld, who: c.id}
+		if how == "watch" {
+			srv.setSpectator("holder", true)
+			delete(srv.specs, "holder")
+		} else {
+			srv.drop("holder", "left")
+		}
+		if srv.pizza.state != PizzaGround {
+			t.Fatalf("%s: the box should be on the ground, state %d", how, srv.pizza.state)
+		}
+		if p := srv.pizza.pos; math.Abs(p[1]) > 0.01 || p[0] != 3 || p[2] != 4 {
+			t.Fatalf("%s: it should land on the floor below, at %v", how, p)
+		}
 	}
 }

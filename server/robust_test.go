@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/binary"
+	"fmt"
 	"math"
 	"math/rand"
 	"net"
@@ -81,7 +83,7 @@ func TestBadAnglesCannotHurtOthers(t *testing.T) {
 			d = append(d, 0, 0, 0, 0) // yaw 0
 			bits := math.Float32bits(pitch)
 			d = append(d, byte(bits), byte(bits>>8), byte(bits>>16), byte(bits>>24))
-			d = append(d, BtnFire, WRocket, 0, 0, 0, 0, 0)
+			d = append(d, BtnFire, WRocket, 0, 0, 0, 0, 0, 0)
 			srv.handle(packet{evil, d})
 			srv.step()
 			for _, c := range []*Client{a, b} {
@@ -243,5 +245,48 @@ func TestOfflineServer(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("an empty offline server should shut itself down")
+	}
+}
+
+// Inputs that arrive out of order are put back in order, and nothing runs twice.
+func TestLateInputsFillGaps(t *testing.T) {
+	m := loadArena(t)
+	srv, err := NewServer(0, m, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.conn.Close()
+	srv.startMatch()
+	addr := &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1000}
+	c := &Client{id: 0, addr: addr, name: "x#12345678", fp: "1234567890", health: MaxHealth, heard: time.Now().Add(time.Hour)}
+	srv.join(addr.String(), c)
+	pkt := func(seqs ...uint32) []byte {
+		d := []byte{CInput, byte(len(seqs))}
+		for _, q := range seqs {
+			d = binary.LittleEndian.AppendUint32(d, q)
+			d = append(d, make([]byte, InputSize-4)...)
+		}
+		return d
+	}
+	srv.handle(packet{addr, pkt(1, 2, 3)})
+	srv.handle(packet{addr, pkt(6, 7, 8)}) // 4 and 5 are late
+	srv.handle(packet{addr, pkt(3, 4, 5)})
+	srv.handle(packet{addr, pkt(5, 6, 7)}) // duplicates
+	var got []uint32
+	for _, in := range c.queue {
+		got = append(got, in.Seq)
+	}
+	if fmt.Sprint(got) != "[1 2 3 4 5 6 7 8]" {
+		t.Fatalf("queue %v", got)
+	}
+	for i := 0; i < 20; i++ {
+		srv.step()
+	}
+	if c.ack != 8 || len(c.queue) != 0 {
+		t.Fatalf("ack %d queue %d", c.ack, len(c.queue))
+	}
+	srv.handle(packet{addr, pkt(2, 3, 9)}) // old ones are ignored once run
+	if len(c.queue) != 1 || c.queue[0].Seq != 9 {
+		t.Fatalf("queue after old inputs %v", c.queue)
 	}
 }

@@ -18,7 +18,7 @@ const Offline = preload("res://offline.gd")
 const Replay = preload("res://replay.gd")
 const MapEditor = preload("res://editor.gd")
 
-const PROTO := 10
+const PROTO := 11
 const DEFAULT_PORT := 27960
 const EYE := 0.7
 const INTERP_TICKS := 5.0
@@ -101,6 +101,7 @@ var browser: Control
 var settings_btn: Button
 var state := PackedFloat64Array([0, 0, 0, 0, 0, 0, 0])
 var prev_pos := Vector3.ZERO
+var view_fix := Vector3.ZERO  # a server correction, eased out on screen instead of snapping
 var have_state := false
 var yaw := 0.0
 var pitch := 0.0
@@ -144,6 +145,7 @@ var disco_was := false
 var spectating := false
 var offline_pid := -1           # the private server Play Offline started, if any
 var offline_panel: Control
+var offline_retry: Array = []    # how the offline server was started, to try again on another port
 var recorder := Replay.new()
 var replaying := false          # watching a recording instead of playing
 var rp: Dictionary = {}          # the recording: map text, times, packets
@@ -201,6 +203,10 @@ var bot_use := false
 var bot_watch := false
 var watch_time := 0.0
 var bot_walk := false
+var bot_chaos := false
+var test_server := ""
+var bad_welcomes := 0
+var serial_misses := 0
 var bot_worst := 0.0
 var bot_fix := 0.0
 
@@ -251,6 +257,8 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--bot":
 			bot = true
+		elif arg.begins_with("--bigtext-test="):  # test hook: menus and HUD at the largest text size
+			_bigtext_test.call_deferred(arg.substr(15))
 		elif arg.begins_with("--access-test="):  # test hook: pictures with the accessibility options on
 			_access_test.call_deferred(arg.substr(14))
 		elif arg.begins_with("--replay-test="):  # test hook: record a stretch of a match, then watch it back
@@ -265,6 +273,11 @@ func _ready() -> void:
 		elif arg.begins_with("--editor-test="):
 			_open_editor.call_deferred()
 			(func() -> void: editor.self_test(arg.substr(14))).call_deferred()
+		elif arg.begins_with("--server="):  # test hook: which server the test client joins
+			test_server = arg.substr(9)
+		elif arg == "--chaos":  # bot that also chats, taunts, votes, watches, breaches and switches at random
+			bot = true
+			bot_chaos = true
 		elif arg == "--walk":  # bot that runs along the ground in circles without jumping
 			bot = true
 			bot_walk = true
@@ -292,6 +305,9 @@ func _ready() -> void:
 	_build_world()
 	_build_ui()
 	_apply_access()
+	get_window().size_changed.connect(_apply_access)
+	if test_server != "":
+		addr_edit.text = test_server
 	_show_menu("")
 	if bot:
 		name_edit.text = "bot"
@@ -542,16 +558,25 @@ func _build_ui() -> void:
 	score_grid.add_theme_constant_override("h_separation", 28)
 	sv.add_child(score_grid)
 
-	menu = CenterContainer.new()
-	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(menu)
+	# the menu scrolls if it does not fit the window (a small window with large text)
+	var menu_scroll := ScrollContainer.new()
+	menu_scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	menu_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	layer.add_child(menu_scroll)
+	menu = menu_scroll
+	var menu_center := CenterContainer.new()
+	menu_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	menu_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	menu_scroll.add_child(menu_center)
 	var box := VBoxContainer.new()
 	box.custom_minimum_size = Vector2(380, 0)
 	box.add_theme_constant_override("separation", 12)
-	menu.add_child(box)
+	menu_center.add_child(box)
 	var title := _label(box, 56, cyan)
 	title.text = "PHOSPHOR"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_msg = _label(box, 16, Color(1.0, 0.6, 0.3))  # up top, where it is always seen
+	menu_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_edit = LineEdit.new()
 	name_edit.placeholder_text = "Nickname"
 	name_edit.text = Settings.nick
@@ -596,8 +621,6 @@ func _build_ui() -> void:
 	edit.text = "Map editor"
 	edit.pressed.connect(_open_editor)
 	box.add_child(edit)
-	menu_msg = _label(box, 16, Color(1.0, 0.6, 0.3))
-	menu_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var help := _label(box, 14, Color(0.4, 0.7, 0.7))
 	help.text = "Move with WASD, Space jumps (hold to keep hopping)\nMouse aim, click to fire  -  1-4 or wheel: weapons\nT chat  -  Tab scores  -  keys can be changed in Settings\nPick up rockets, railgun slugs and health around the map\nHold E at a terminal to breach it\nIf the Pizza Box appears, get it before someone else does\nEsc frees the mouse\nMove fast and you glow. Stand still and you fade."
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -628,7 +651,8 @@ func _open_settings() -> void:
 
 ## Puts the accessibility settings that are not read every frame into effect.
 func _apply_access() -> void:
-	get_window().content_scale_factor = Settings.text_size
+	# never so large that the menus no longer fit the window (a 720p window allows 150%)
+	get_window().content_scale_factor = minf(Settings.text_size, maxf(0.75, get_window().size.y / 480.0))
 	MapDraw.TEAM_COLORS = Settings.PALETTES[Settings.palette][1].duplicate()
 	for id: int in players:
 		_recolor(id)
@@ -685,6 +709,25 @@ func _open_browser() -> void:
 	menu.visible = false
 	overlay.add_child(sb)
 	sb.refresh()
+
+
+func _bigtext_test(path: String) -> void:
+	Settings.text_size = 1.75
+	if "@" in path:  # path@scale
+		Settings.text_size = path.get_slice("@", 1).to_float()
+		path = path.get_slice("@", 0)
+	_apply_access()
+	await get_tree().create_timer(0.3).timeout
+	get_viewport().get_texture().get_image().save_png(path + "_menu.png")
+	_open_settings()
+	await get_tree().create_timer(0.3).timeout
+	get_viewport().get_texture().get_image().save_png(path + "_settings.png")
+	settings_panel.closed.emit()
+	_open_offline()
+	await get_tree().create_timer(0.3).timeout
+	get_viewport().get_texture().get_image().save_png(path + "_offline.png")
+	print("bigtext: saved")
+	get_tree().quit()
 
 
 func _access_test(path: String) -> void:
@@ -763,8 +806,12 @@ func _offline_test(path: String) -> void:
 	_start_offline(server, maps["crossfire"], "ctf", 5, 3)
 	var pid := offline_pid
 	var t0 := _now()
-	while not (mode == PLAYING and have_state) and _now() - t0 < 90.0:
+	while not (mode == PLAYING and have_state) and mode != MENU and _now() - t0 < 90.0:
 		await get_tree().process_frame
+	if mode == MENU:
+		print("offline: back at the menu after ", snappedf(_now() - t0, 0.1), " s: ", menu_msg.text)
+		get_tree().quit()
+		return
 	print("offline: joined after ", snappedf(_now() - t0, 0.1), " s, mode ", mode, ", ", names.size(), " in the game")
 	await get_tree().create_timer(6.0).timeout
 	get_viewport().get_texture().get_image().save_png(path)
@@ -971,8 +1018,9 @@ func _open_offline() -> void:
 	overlay.add_child(panel)
 
 
-func _start_offline(server: Dictionary, map_path: String, game_mode: String, bots: int, skill: int) -> void:
+func _start_offline(server: Dictionary, map_path: String, game_mode: String, bots: int, skill: int, tries := 0) -> void:
 	_stop_offline()
+	offline_retry = [server, map_path, game_mode, bots, skill, tries]
 	var started := Offline.start(server, map_path, game_mode, bots, skill)
 	offline_pid = started[0]
 	if offline_pid <= 0:
@@ -1018,7 +1066,7 @@ func _connect_to(host: String, port: int, addr: String) -> void:
 		menu_msg.text = "Could not open a connection"
 		return
 	Settings.nick = name_edit.text.strip_edges()
-	if addr != "":
+	if addr != "" and test_server == "":  # a test run's address is not remembered
 		Settings.address = addr
 	Settings.save_file()
 	mode = JOINING
@@ -1136,6 +1184,7 @@ func _disconnect(msg: String) -> void:
 	_reset_game()
 	_show_menu(msg)
 	if bot:
+		print("disconnected: ", msg)
 		get_tree().quit()
 
 
@@ -1195,8 +1244,12 @@ func _handle_packet(p: PackedByteArray) -> bool:
 					if motd != "":
 						_chat_line("SERVER: " + motd)
 				if chunk_count > 512:  # half a megabyte of map text is the server's own limit
-					_disconnect("That server's map is too large to load")
-					return false
+					bad_welcomes += 1
+					if bad_welcomes >= 3:
+						_disconnect("That server's map is too large to load")
+						return false
+					return true  # possibly a damaged packet: the hello is repeated, so wait for another
+				bad_welcomes = 0
 				next_chunk = 0
 				map_bytes = PackedByteArray()
 				mode = LOADING
@@ -1223,7 +1276,7 @@ func _handle_packet(p: PackedByteArray) -> bool:
 				var deaths := b.get_u16()
 				var ping := b.get_u16()
 				var n := b.get_u8()
-				names[id] = b.get_utf8_string(n)
+				names[id] = _read_text(b, n)
 				roster[id] = [team, fr, deaths, ping]
 				if id == my_id and (team == 3) != spectating:
 					_set_spectating(team == 3)
@@ -1266,6 +1319,11 @@ func _handle_packet(p: PackedByteArray) -> bool:
 				_chat_line("SERVER: " + b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes())))
 				sfx.play("switch")
 	return true
+
+
+## Reads a string of n bytes, or what is left if the packet is shorter (a damaged one).
+static func _read_text(b: StreamPeerBuffer, n: int) -> String:
+	return b.get_utf8_string(mini(n, b.get_available_bytes()))
 
 
 func _chat_line(text: String) -> void:
@@ -1326,8 +1384,14 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 	if size < 76:
 		return
 	if b.get_u8() != map_serial:
-		_reload_map()
+		# the server has moved to another map; wait for a second snapshot to say so,
+		# so one damaged packet cannot throw away the map
+		serial_misses += 1
+		if serial_misses >= 2:
+			serial_misses = 0
+			_reload_map()
 		return
+	serial_misses = 0
 	if tick <= last_snap_tick:
 		return
 	for w: int in [W_ROCKET, W_RAIL]:
@@ -1524,7 +1588,7 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 						booms.append([pn.position, now, MapDraw.PIZZA_COLOR])
 			10:
 				var from := b.get_u8()
-				var text := b.get_utf8_string(b.get_u8())
+				var text := _read_text(b, b.get_u8())
 				if fresh:
 					chat_log.append([("SERVER" if from == 255 else str(names.get(from, "?"))) + ": " + text, now])
 					if bot:
@@ -1669,6 +1733,12 @@ func _on_kill(killer: int, dead: int, kw: int) -> void:
 
 
 func _reconcile(pos: Vector3, vel: Vector3, flags: int, ack: int) -> void:
+	if spectating:  # our body is parked while we watch: nothing to predict
+		pending.clear()
+		state[0] = pos.x
+		state[1] = pos.y
+		state[2] = pos.z
+		return
 	var before := Vector3(state[0], state[1], state[2])
 	state[0] = pos.x
 	state[1] = pos.y
@@ -1679,17 +1749,21 @@ func _reconcile(pos: Vector3, vel: Vector3, flags: int, ack: int) -> void:
 	state[6] = 1.0 if flags & 1 else 0.0
 	while pending.size() > 0 and pending[0][0] <= ack:
 		pending.pop_front()
-	var t := base_tick
 	for p: Array in pending:
-		t += 1  # the server runs one of our inputs per tick, so each later input lands a tick later
-		if match_phase == 0:
-			Sim.step(state, p[1], p[3], world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, t, _my_speed())
+		if match_phase == 0:  # each input runs on the tick it was first predicted on, as the server does
+			Sim.step(state, p[1], p[3], world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, p[6], _my_speed())
 	var after := Vector3(state[0], state[1], state[2])
 	if have_state and before.distance_to(after) < 3.0:
 		bot_fix = maxf(bot_fix, before.distance_to(after))  # how wrong our prediction was (test output)
+		view_fix += before - after
+		if view_fix.length() > 1.5:
+			view_fix = view_fix.normalized() * 1.5
+		if bot and before.distance_to(after) > 0.1:
+			print("fix %.3f at %.1f,%.1f,%.1f vel %.1f,%.1f,%.1f flash=%.2f powers=%s lowgrav=%s pending=%d spec=%s ground=%d ack=%d" % [before.distance_to(after), pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, flash, str(my_powers), low_grav, pending.size(), spectating, flags & 1, ack])
 	if have_state and before.distance_to(after) > 3.0 and before.y < -20.0:
 		_quip(["mind the gap"])  # fell out of the map
 	if not have_state or before.distance_to(after) > 3.0:  # first spawn or respawn
+		view_fix = Vector3.ZERO
 		have_state = true
 		prev_pos = after
 
@@ -1761,7 +1835,7 @@ func _on_match(b: StreamPeerBuffer) -> void:
 	ballot.clear()
 	for i in b.get_u8():
 		var votes := b.get_u8()
-		ballot.append([b.get_utf8_string(b.get_u8()), votes])
+		ballot.append([_read_text(b, b.get_u8()), votes])
 	if match_phase == 1 and was == 0 and mode == PLAYING:
 		sfx.play("restored")
 		announcer.say_now(_winner_text().to_lower())
@@ -1928,6 +2002,22 @@ func _buttons() -> int:
 				get_viewport().get_texture().get_image().save_png(shot_path)
 				print("saved ", shot_path)
 			return Sim.BTN_FIRE
+		if bot_chaos and bot_ticks % 30 == 0:
+			match randi() % 40:
+				0, 1:
+					_chat_send(["gg", "nice shot", "where is everyone", "pizza?", "x".repeat(randi() % 120)][randi() % 5])
+				2:
+					udp.put_packet(PackedByteArray([8, randi() % TAUNTS.size()]))
+				3:
+					udp.put_packet(PackedByteArray([9, 0 if spectating else 1]))  # as the spectate key does
+				4:
+					udp.put_packet(PackedByteArray([6, randi() % 4]))
+				5, 6:
+					weapon = randi() % 4
+				7:
+					pitch = randf_range(-1.4, 1.4)
+				8:
+					return Sim.BTN_USE
 		yaw = wrapf(yaw + 0.02, -PI, PI)
 		for w: int in [W_RAIL, W_ROCKET]:  # bots use the best weapon they have picked up
 			if weapon == 0 and ammo[w] > 0:
@@ -1958,7 +2048,18 @@ func _physics_process(delta: float) -> void:
 	_poll()
 	if mode == MENU:
 		return
+	if bot_chaos and spectating and randi() % 240 == 0:
+		udp.put_packet(PackedByteArray([9, 0]))  # the chaos test client goes back to playing after a while
 	var now := _now()
+	# the offline server quit before we got in: most likely its port was taken, so try another
+	if offline_pid > 0 and mode == JOINING and not OS.is_process_running(offline_pid):
+		var r: Array = offline_retry
+		offline_pid = -1
+		if r.size() == 6 and r[5] < 2:
+			_start_offline(r[0], r[1], r[2], r[3], r[4], r[5] + 1)
+		else:
+			_disconnect("The offline game server stopped before the match began")
+		return
 	# an offline server may still be starting (or being built by Go), so wait longer for it
 	if now - last_heard > (60.0 if offline_pid > 0 and mode == JOINING else 5.0):
 		_disconnect("No answer from the server" if mode == JOINING else "Lost connection to the server")
@@ -1987,13 +2088,13 @@ func _physics_process(delta: float) -> void:
 	seq += 1
 	# The server receives yaw as a 32-bit float, so predict with the same rounded value.
 	var yaw32: float = PackedFloat32Array([yaw])[0]
-	pending.append([seq, yaw32, pitch, buttons, weapon, server_tick - INTERP_TICKS])
+	var step_tick := base_tick + (seq - base_ack)
+	pending.append([seq, yaw32, pitch, buttons, weapon, server_tick - INTERP_TICKS, step_tick])
 	if pending.size() > 120:
 		pending.pop_front()
 	prev_pos = Vector3(state[0], state[1], state[2])
 	var was_ground := state[6] != 0.0
 	var vy_before := state[4]
-	var step_tick := base_tick + (seq - base_ack)
 	if match_phase == 0:  # everyone is frozen during the intermission
 		Sim.step(state, yaw32, buttons, world, Sim.LOW_GRAVITY if low_grav else Sim.GRAVITY, step_tick, _my_speed())
 	if prev_pos.distance_to(Vector3(state[0], state[1], state[2])) > 3.0:
@@ -2046,7 +2147,9 @@ func _physics_process(delta: float) -> void:
 				_ripple(hit, 0.7)
 	bot_worst = maxf(bot_worst, pos.distance_to(prev_pos))
 	if bot and bot_ticks % 60 == 0:
-		print("bot t=%ds pos=%.2f,%.2f,%.2f speed=%.1f unacked=%d others=%d biggest_step=%.2f biggest_correction=%.4f" % [bot_ticks / 60, pos.x, pos.y, pos.z, speed, pending.size(), players.size(), bot_worst, bot_fix])
+		print("bot t=%ds pos=%.2f,%.2f,%.2f speed=%.1f unacked=%d others=%d biggest_step=%.2f biggest_correction=%.4f nodes=%d objects=%d mem=%dMB map=%s phase=%d" % [bot_ticks / 60, pos.x, pos.y, pos.z, speed, pending.size(), players.size(), bot_worst, bot_fix,
+			Performance.get_monitor(Performance.OBJECT_NODE_COUNT), Performance.get_monitor(Performance.OBJECT_COUNT),
+			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576, map_name, match_phase])
 
 
 func _my_speed() -> float:
@@ -2055,7 +2158,7 @@ func _my_speed() -> float:
 
 func _send_inputs() -> void:
 	var b := StreamPeerBuffer.new()
-	var n: int = min(pending.size(), 3)
+	var n: int = min(pending.size(), 8)  # every unacked input, up to 8: covers lost and reordered packets
 	b.put_u8(3)
 	b.put_u8(n)
 	for i in range(pending.size() - n, pending.size()):
@@ -2068,6 +2171,7 @@ func _send_inputs() -> void:
 		var vt: float = maxf(p[5], 0.0)
 		b.put_u32(int(vt))
 		b.put_u8(int((vt - floor(vt)) * 256.0))
+		b.put_8(clampi(int(p[6]) - int(vt), -128, 127))  # the tick we predicted it on
 	udp.put_packet(b.data_array)
 
 
@@ -2466,7 +2570,8 @@ func _process(delta: float) -> void:
 	if spectating:
 		_spectate_camera(delta)
 	else:
-		cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0)
+		view_fix *= exp(-delta * 12.0)  # gone in about a quarter of a second
+		cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0) + view_fix
 		cam.rotation = Vector3(pitch, yaw, 0)
 	var hs := 0.0 if spectating else Vector2(state[3], state[5]).length()
 	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0) * Settings.speed_view, minf(1.0, delta * 5.0))  # widens with speed
