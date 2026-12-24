@@ -38,6 +38,7 @@ pack() { # os label, folder holding the game
 	mkdir -p "$out/server/maps" "$out/master"
 	cp -R "$2"/. "$out/"
 	cp "$ROOT"/server/maps/*.map "$out/server/maps/"
+	cp "$ROOT/server/server.cfg.example" "$ROOT/server/phosphor-server.service" "$out/server/"
 	cp "$ROOT/LICENSE" "$ROOT/README.md" "$out/"
 	cat > "$out/HOW-TO-PLAY.txt" <<TXT
 Phosphor $VERSION
@@ -48,7 +49,9 @@ server with bots on this computer.
 Host a server for friends: open a terminal in the server folder and run
   ./phosphor-server -bots 4        (Windows: phosphor-server.exe -bots 4)
 then friends connect to your address on UDP port 27960. Run it with -h for
-every option. The README explains the rest.
+every option. To keep your settings in a file, copy server/server.cfg.example
+to server.cfg and start the server with -config server.cfg. The README
+explains the rest.
 TXT
 	(cd "$DIST" && rm -f "$name.zip" && zip -qr "$name.zip" "$name" && rm -rf "$name")
 	echo "built $DIST/$name.zip"
