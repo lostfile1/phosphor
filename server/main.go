@@ -62,19 +62,21 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	Proto     = 9
+	Proto     = 10
 	ChunkSize = 1000
 	Timeout   = 6 * time.Second
 
-	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat, CTaunt, CSpec       = 1, 2, 3, 4, 5, 6, 7, 8, 9
-	SWelcome, SMapChunk, SSnap, SRoster, SFull, SChallenge, SDenied, SMatch = 1, 2, 3, 4, 5, 6, 7, 8
+	CHello, CMapReq, CInput, CBye, CAuth, CVote, CChat, CTaunt, CSpec                = 1, 2, 3, 4, 5, 6, 7, 8, 9
+	SWelcome, SMapChunk, SSnap, SRoster, SFull, SChallenge, SDenied, SMatch, SNotice = 1, 2, 3, 4, 5, 6, 7, 8, 9
 )
 
 type Client struct {
@@ -100,6 +102,9 @@ type Client struct {
 	team                        uint8 // 0 none, 1 red, 2 blue
 	ping                        float64
 	lastChat                    uint32
+	floodStart, floodCount      uint32 // chat lines in the current flood window
+	mutedUntil, mutedTold       uint32
+	active                      uint32 // last tick this player moved, looked around or fired
 	lastTaunt                   uint32
 	bot                         *botState
 	hist                        [HistLen][3]float64 // past positions, for lag compensation
@@ -147,7 +152,11 @@ type Server struct {
 
 	Name string
 
-	ExitWhenEmpty int // seconds with no people before the server shuts itself down; 0 = never
+	ExitWhenEmpty int    // seconds with no people before the server shuts itself down; 0 = never
+	Password      string // needed to join; empty = open to all
+	MOTD          string // shown to each player as they join
+	closed        bool
+	AFK           int // seconds a player may stand idle before being moved to spectating; 0 = never
 	emptySince    time.Time
 	master        *net.UDPAddr
 	bans          map[string]string // fingerprint -> name
@@ -327,6 +336,9 @@ func (s *Server) handle(p packet) {
 			// rockets a direction that is not a number, and that spreads to everyone they touch.
 			in.Yaw = math.Remainder(in.Yaw, 2*math.Pi)
 			in.Pitch = math.Max(-1.57, math.Min(1.57, in.Pitch))
+			if in.Buttons != 0 || len(c.queue) > 0 && math.Abs(in.Yaw-c.queue[len(c.queue)-1].Yaw) > 0.002 {
+				c.active = s.tick
+			}
 			c.newest = in.Seq
 			c.queue = append(c.queue, in)
 		}
@@ -379,6 +391,7 @@ func (s *Server) setSpectator(key string, watch bool) {
 		c.frags, c.deaths = 0, 0
 		c.team = s.pickTeam()
 		s.spawn(c)
+		c.active = s.tick // back from watching: the idle clock starts again
 		s.clients[key] = c
 		s.sendRoster()
 	}
@@ -586,7 +599,11 @@ func (s *Server) heartbeat() {
 		return
 	}
 	port := s.conn.LocalAddr().(*net.UDPAddr).Port
-	out := []byte{'H', byte(port), byte(port >> 8), uint8(s.humans()), uint8(s.max), s.match.Mode}
+	mode := s.match.Mode
+	if s.Password != "" {
+		mode |= 0x80 // shown with a lock in the server list
+	}
+	out := []byte{'H', byte(port), byte(port >> 8), uint8(s.humans()), uint8(s.max), mode}
 	name := cleanText([]byte(s.Name), 40, "")
 	out = append(append(out, uint8(len(name))), name...)
 	mapName := cleanText([]byte(s.m.Name), 40, "")
@@ -612,7 +629,7 @@ func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
 	}()
 	t := time.NewTicker(time.Second / TickRate)
 	defer t.Stop()
-	defer s.conn.Close()
+	defer s.Shutdown() // tell everyone, then close the socket
 	for {
 		select {
 		case <-stop:
@@ -620,6 +637,10 @@ func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
 		case p := <-in:
 			s.handle(p)
 		case line := <-console:
+			if l := strings.TrimSpace(line); l == "quit" || l == "exit" { // console only, not chat
+				log.Print("shutting down")
+				return
+			}
 			if reply := s.command(line); reply != "" {
 				log.Print(reply)
 			}
@@ -633,6 +654,9 @@ func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
 				}
 			}
 			s.step()
+			if s.tick%TickRate == 0 {
+				s.checkIdle()
+			}
 			if s.ExitWhenEmpty > 0 {
 				if s.humans()+len(s.specs) > 0 {
 					s.emptySince = time.Time{}
@@ -673,7 +697,16 @@ func main() {
 	exitEmpty := flag.Int("exit-when-empty", 0, "shut down after this many seconds with nobody connected (0 = never)")
 	master := flag.String("master", "", "master server to appear on, host:port (see ../master)")
 	admins := flag.String("admins", "", "comma-separated key fingerprints allowed to use /commands in chat")
+	password := flag.String("password", "", "password players need to join (sent without encryption: a door lock, not a safe)")
+	motd := flag.String("motd", "", "message shown to each player as they join")
+	afk := flag.Int("afk", 120, "seconds a player may stand idle before being moved to spectating (0 = never)")
+	config := flag.String("config", "", "read options from this file, one 'option = value' per line (see server.cfg.example); the command line wins")
 	flag.Parse()
+	if *config != "" {
+		if err := applyConfig(*config); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	m, err := loadMap(*mapPath)
 	if err != nil {
@@ -714,6 +747,7 @@ func main() {
 	s.loadBans()
 	s.startMatch()
 	s.ExitWhenEmpty = *exitEmpty
+	s.Password, s.MOTD, s.AFK = *password, cleanText([]byte(*motd), 200, ""), max2(*afk, 0)
 	log.Printf("%s on UDP port %d: %s on %q, %d player slots, %d maps in rotation", s.Name, *port, strings.ToUpper(*mode), m.Name, *max, len(s.maps))
 	log.Print("type help for admin commands")
 
@@ -724,7 +758,15 @@ func main() {
 			console <- sc.Text()
 		}
 	}()
-	s.Run(make(chan struct{}), console)
+	stop := make(chan struct{})
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigs
+		log.Print("shutting down")
+		close(stop)
+	}()
+	s.Run(stop, console)
 }
 
 func max2(a, b int) int {

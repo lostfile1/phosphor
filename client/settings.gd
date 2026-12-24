@@ -23,6 +23,25 @@ static var effects := 1.0
 static var music := 0.5
 static var chatter := true  # the announcer's dry remarks
 static var record := true   # record matches for replays
+# accessibility
+static var flashes := 1.0       # strength of screen flashes (hits, pizza time, overvolt shimmer)
+static var speed_view := 1.0    # how much the view widens at speed
+static var ripples := 1.0       # brightness of the rings of light in the floor
+static var palette := 0         # team colours: see PALETTES
+static var text_size := 1.0     # scales the menus and HUD
+static var captions := false    # show what the announcer says as text
+static var damage_arrows := true
+static var cross_style := 0     # see CROSS_STYLES
+static var cross_size := 1.0
+static var cross_color := 0     # see CROSS_COLORS
+const PALETTES := [
+	["Standard (red and blue)", [Color(1.0, 0.22, 0.15), Color(0.3, 0.5, 1.0)]],
+	["Red-green friendly (orange and blue)", [Color(1.0, 0.6, 0.05), Color(0.2, 0.55, 1.0)]],
+	["High contrast (yellow and purple)", [Color(1.0, 0.95, 0.2), Color(0.75, 0.3, 1.0)]],
+]
+const CROSS_STYLES := ["Cross", "Dot", "Circle", "Cross and dot"]
+const CROSS_COLORS := [["Cyan", Color(0.45, 1.0, 1.0)], ["White", Color(1, 1, 1)], ["Yellow", Color(1.0, 0.95, 0.2)],
+	["Green", Color(0.3, 1.0, 0.3)], ["Magenta", Color(1.0, 0.3, 1.0)]]
 static var nick := "player"
 static var address := "127.0.0.1:27960"
 static var master := "127.0.0.1:27950"
@@ -43,6 +62,16 @@ static func load_file() -> void:
 	music = clampf(cfg.get_value("audio", "music", music), 0.0, 1.0)
 	chatter = cfg.get_value("audio", "announcer_remarks", chatter)
 	record = cfg.get_value("player", "record_matches", record)
+	flashes = clampf(cfg.get_value("access", "flashes", flashes), 0.0, 1.0)
+	speed_view = clampf(cfg.get_value("access", "speed_view", speed_view), 0.0, 1.0)
+	ripples = clampf(cfg.get_value("access", "ripples", ripples), 0.0, 1.0)
+	palette = clampi(cfg.get_value("access", "palette", palette), 0, PALETTES.size() - 1)
+	text_size = clampf(cfg.get_value("access", "text_size", text_size), 0.75, 1.75)
+	captions = cfg.get_value("access", "captions", captions)
+	damage_arrows = cfg.get_value("access", "damage_arrows", damage_arrows)
+	cross_style = clampi(cfg.get_value("access", "crosshair_style", cross_style), 0, CROSS_STYLES.size() - 1)
+	cross_size = clampf(cfg.get_value("access", "crosshair_size", cross_size), 0.5, 3.0)
+	cross_color = clampi(cfg.get_value("access", "crosshair_color", cross_color), 0, CROSS_COLORS.size() - 1)
 	nick = str(cfg.get_value("player", "nickname", nick))
 	address = str(cfg.get_value("player", "last_server", address))
 	master = str(cfg.get_value("player", "master_server", master))
@@ -62,6 +91,16 @@ static func save_file() -> void:
 	cfg.set_value("audio", "music", music)
 	cfg.set_value("audio", "announcer_remarks", chatter)
 	cfg.set_value("player", "record_matches", record)
+	cfg.set_value("access", "flashes", flashes)
+	cfg.set_value("access", "speed_view", speed_view)
+	cfg.set_value("access", "ripples", ripples)
+	cfg.set_value("access", "palette", palette)
+	cfg.set_value("access", "text_size", text_size)
+	cfg.set_value("access", "captions", captions)
+	cfg.set_value("access", "damage_arrows", damage_arrows)
+	cfg.set_value("access", "crosshair_style", cross_style)
+	cfg.set_value("access", "crosshair_size", cross_size)
+	cfg.set_value("access", "crosshair_color", cross_color)
 	cfg.set_value("player", "nickname", nick)
 	cfg.set_value("player", "last_server", address)
 	cfg.set_value("player", "master_server", master)

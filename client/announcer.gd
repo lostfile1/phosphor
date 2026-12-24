@@ -109,6 +109,7 @@ func _ready() -> void:
 
 ## Speaks a line. Lines queue up; if too many are waiting, new ones are dropped.
 var muted := false  # set while a replay skips ahead, so it does not chatter
+signal spoken(text: String)  # each line as it is queued, for captions
 
 
 func say(text: String) -> void:
@@ -116,6 +117,7 @@ func say(text: String) -> void:
 		return
 	if _queue.size() >= MAX_QUEUE:
 		return
+	spoken.emit(text)
 	var clean := ""
 	for ch in text.to_lower():
 		clean += ch if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") else " "

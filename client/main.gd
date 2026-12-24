@@ -18,7 +18,7 @@ const Offline = preload("res://offline.gd")
 const Replay = preload("res://replay.gd")
 const MapEditor = preload("res://editor.gd")
 
-const PROTO := 9
+const PROTO := 10
 const DEFAULT_PORT := 27960
 const EYE := 0.7
 const INTERP_TICKS := 5.0
@@ -50,7 +50,8 @@ const P_GHOST := 2
 const P_BURN := 3
 const BURN_TINT := Color(1.0, 0.75, 0.45)  # a burn-in trail glows white-hot
 const KEY_FILE := "user://identity.key"
-const DENY_REASONS := ["", "Server runs a different version of the game", "Server could not read your key", "Server refused your key signature", "You are banned from this server", "You were kicked from the server"]
+const DENY_REASONS := ["", "Server runs a different version of the game", "Server could not read your key", "Server refused your key signature", "You are banned from this server", "You were kicked from the server",
+	"That server needs a password: type it in the Password box (or check it)", "The server shut down"]
 
 
 enum { MENU, JOINING, LOADING, PLAYING }
@@ -221,7 +222,11 @@ var hud_glow: Label
 var hud_info: Label
 var hud_roster: Label
 var leave_btn: Button
-var cross: Label
+var cross: Control               # crosshair, hit marker and damage arrows, drawn each frame
+var hurt_from: Array = []        # [attacker position, time] for the damage arrows
+var hud_caption: Label
+var captions: Array = []         # [text, time] of recent announcer lines
+var pass_edit: LineEdit
 var hud_status: Label
 var hud_feed: Label
 var hud_center: Label
@@ -246,6 +251,8 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--bot":
 			bot = true
+		elif arg.begins_with("--access-test="):  # test hook: pictures with the accessibility options on
+			_access_test.call_deferred(arg.substr(14))
 		elif arg.begins_with("--replay-test="):  # test hook: record a stretch of a match, then watch it back
 			bot = true
 			_replay_test.call_deferred(arg.substr(14))
@@ -274,12 +281,17 @@ func _ready() -> void:
 	Settings.load_file()
 	_load_key()
 	add_child(announcer)
+	announcer.spoken.connect(func(text: String) -> void:
+		captions.append([text, _now()])
+		if captions.size() > 3:
+			captions.pop_front())
 	add_child(sfx)
 	add_child(music)
 	for i in 8:
 		ripples.append([Vector3.ZERO, -100.0, 0.0])
 	_build_world()
 	_build_ui()
+	_apply_access()
 	_show_menu("")
 	if bot:
 		name_edit.text = "bot"
@@ -406,9 +418,21 @@ func _build_ui() -> void:
 	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hud)
-	cross = _label(hud, 22, cyan)
-	cross.text = "+"
-	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	cross = Control.new()
+	cross.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross.draw.connect(_draw_cross)
+	hud.add_child(cross)
+	hud_caption = _label(hud, 22, Color(1, 1, 1))
+	hud_caption.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE)
+	hud_caption.position.y -= 110
+	hud_caption.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_caption.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var cap_bg := StyleBoxFlat.new()  # a dark box behind captions so they read over anything
+	cap_bg.bg_color = Color(0, 0, 0, 0.6)
+	cap_bg.set_content_margin_all(6)
+	hud_caption.add_theme_stylebox_override("normal", cap_bg)
 	hud_speed = _label(hud, 26, cyan)
 	hud_speed.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 24)
 	hud_speed.grow_vertical = Control.GROW_DIRECTION_BEGIN
@@ -435,6 +459,7 @@ func _build_ui() -> void:
 	hud_power.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud_feed = _label(hud, 16, Color(1.0, 0.8, 0.3))
 	hud_feed.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 16)
+	hud_feed.position.y += 62  # below the match line, which can be long (and bigger with a larger text size)
 	hud_feed.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	hud_feed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_center = _label(hud, 34, Color(1.0, 0.4, 0.3))
@@ -537,6 +562,12 @@ func _build_ui() -> void:
 	addr_edit.text = Settings.address
 	addr_edit.text_submitted.connect(func(_t: String) -> void: _connect_pressed())
 	box.add_child(addr_edit)
+	pass_edit = LineEdit.new()
+	pass_edit.placeholder_text = "Password (only if the server has one)"
+	pass_edit.secret = true
+	pass_edit.max_length = 64
+	pass_edit.text_submitted.connect(func(_t: String) -> void: _connect_pressed())
+	box.add_child(pass_edit)
 	var go := Button.new()
 	go.text = "Connect"
 	go.pressed.connect(_connect_pressed)
@@ -589,9 +620,52 @@ func _open_settings() -> void:
 	settings_panel.closed.connect(func() -> void:
 		settings_panel.queue_free()
 		settings_panel = null
+		_apply_access()
 		menu.visible = mode == MENU)
 	menu.visible = false
 	overlay.add_child(settings_panel)
+
+
+## Puts the accessibility settings that are not read every frame into effect.
+func _apply_access() -> void:
+	get_window().content_scale_factor = Settings.text_size
+	MapDraw.TEAM_COLORS = Settings.PALETTES[Settings.palette][1].duplicate()
+	for id: int in players:
+		_recolor(id)
+
+
+## Crosshair, hit marker and damage arrows.
+func _draw_cross() -> void:
+	var c := cross.size / 2.0
+	var col: Color = Settings.CROSS_COLORS[Settings.cross_color][1]
+	var s := Settings.cross_size
+	var w := maxf(1.5, 2.0 * s * 0.75)
+	var now := _now()
+	if now - hit_time < 0.15:  # hit marker: an X
+		for d: Vector2 in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+			cross.draw_line(c + d * 5.0 * s, c + d * 11.0 * s, Color(1, 1, 1), w + 1.0, true)
+	else:
+		var style := Settings.cross_style
+		if style == 0 or style == 3:
+			for d: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+				cross.draw_line(c + d * 4.0 * s, c + d * 11.0 * s, col, w, true)
+		if style == 1 or style == 3:
+			cross.draw_circle(c, 2.2 * s, col)
+		if style == 2:
+			cross.draw_arc(c, 9.0 * s, 0, TAU, 32, col, w, true)
+			cross.draw_circle(c, 1.2 * s, col)
+	if Settings.damage_arrows and not spectating:
+		var me := Vector3(state[0], state[1], state[2]) if have_state else Vector3.ZERO
+		var fwd := Vector2(-sin(yaw), -cos(yaw))
+		var right := Vector2(cos(yaw), -sin(yaw))
+		for h: Array in hurt_from:
+			var age: float = now - h[1]
+			if age > 1.2:
+				continue
+			var to := Vector2(h[0].x - me.x, h[0].z - me.z)
+			var ang := atan2(to.dot(right), to.dot(fwd)) - PI / 2.0  # 0 is straight ahead, at the top
+			var a := clampf(1.2 - age, 0.0, 1.0)
+			cross.draw_arc(c, 70.0, ang - 0.32, ang + 0.32, 16, Color(1.0, 0.25, 0.15, a), 6.0, true)
 
 
 func _open_browser() -> void:
@@ -611,6 +685,41 @@ func _open_browser() -> void:
 	menu.visible = false
 	overlay.add_child(sb)
 	sb.refresh()
+
+
+func _access_test(path: String) -> void:
+	Settings.captions = true
+	Settings.palette = 1
+	Settings.cross_style = 2
+	Settings.cross_size = 2.0
+	Settings.cross_color = 2
+	Settings.text_size = 1.25
+	Settings.flashes = 0.0
+	_apply_access()
+	pass_edit.text = "pw"
+	_connect_pressed()
+	var t0 := _now()
+	while not (mode == PLAYING and have_state) and _now() - t0 < 15.0:
+		await get_tree().process_frame
+	print("access: mode ", mode, " (", menu_msg.text, ")")
+	if mode != PLAYING:
+		get_tree().quit()
+		return
+	await get_tree().create_timer(4.0).timeout
+	var me := Vector3(state[0], state[1], state[2])
+	hurt_from.append([me + Vector3(-sin(yaw + PI / 2), 0, -cos(yaw + PI / 2)) * 10.0, _now()])  # someone on our left
+	announcer.say("it's pizza time")
+	flash = 0.5
+	await get_tree().create_timer(0.4).timeout
+	print("access: caption '", hud_caption.text, "', flash shown ", hud_flash.color.a, ", red team colour ", MapDraw.TEAM_COLORS[0])
+	get_viewport().get_texture().get_image().save_png(path + "_game.png")
+	_open_settings()
+	var tabs: TabContainer = settings_panel.find_children("*", "TabContainer", true, false)[0]
+	tabs.current_tab = 2
+	await get_tree().create_timer(0.4).timeout
+	get_viewport().get_texture().get_image().save_png(path + "_settings.png")
+	print("access: saved")
+	get_tree().quit()
 
 
 func _replay_test(path: String) -> void:
@@ -1081,6 +1190,10 @@ func _handle_packet(p: PackedByteArray) -> bool:
 				chunk_count = b.get_u16()
 				b.get_u32()
 				loading_serial = b.get_u8()
+				if b.get_available_bytes() >= 1:  # the server's welcome message
+					var motd := b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes())).strip_edges()
+					if motd != "":
+						_chat_line("SERVER: " + motd)
 				if chunk_count > 512:  # half a megabyte of map text is the server's own limit
 					_disconnect("That server's map is too large to load")
 					return false
@@ -1132,6 +1245,10 @@ func _handle_packet(p: PackedByteArray) -> bool:
 				ab.put_u16(sig.size())
 				ab.put_data(sig)
 				ab.put_data(_hello_fields())  # the server keeps no record of our hello, so say it again
+				var pw := pass_edit.text.to_utf8_buffer().slice(0, 64)
+				if pw.size() > 0:
+					ab.put_u8(pw.size())
+					ab.put_data(pw)
 				auth_packet = ab.data_array
 				udp.put_packet(auth_packet)
 		7:
@@ -1144,7 +1261,19 @@ func _handle_packet(p: PackedByteArray) -> bool:
 		8:
 			if p.size() >= 14:
 				_on_match(b)
+		9:  # a notice for us alone
+			if p.size() >= 2:
+				_chat_line("SERVER: " + b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes())))
+				sfx.play("switch")
 	return true
+
+
+func _chat_line(text: String) -> void:
+	chat_log.append([text, _now()])
+	if bot:
+		print("chat: ", text)
+	if chat_log.size() > 8:
+		chat_log.pop_front()
 
 
 func _start_playing() -> void:
@@ -1343,6 +1472,10 @@ func _on_snapshot(b: StreamPeerBuffer, size: int) -> void:
 				if fresh and attacker == my_id and target != my_id:
 					hit_time = now
 					sfx.play("hit")
+				if fresh and target == my_id and attacker != my_id and players.has(attacker):
+					hurt_from.append([players[attacker]["node"].position, now])
+					if hurt_from.size() > 6:
+						hurt_from.pop_front()
 				if fresh and target == my_id and attacker != my_id and _hit_by_burn(attacker):
 					sfx.play("burn")
 			5:
@@ -2143,7 +2276,7 @@ func _terminals_update(now: float) -> Array:
 			mat.set_shader_parameter("ripples", centres)
 			mat.set_shader_parameter("ripple_power", powers)
 			mat.set_shader_parameter("ripple_now", now)
-			mat.set_shader_parameter("ripple_gain", 0.0 if blackout else 1.0)
+			mat.set_shader_parameter("ripple_gain", 0.0 if blackout else Settings.ripples)
 			mat.set_shader_parameter("tint", Vector3(hue.r, hue.g, hue.b))
 	return [reveal_owner]
 
@@ -2336,7 +2469,7 @@ func _process(delta: float) -> void:
 		cam.position = prev_pos.lerp(cur, Engine.get_physics_interpolation_fraction()) + Vector3(0, EYE, 0)
 		cam.rotation = Vector3(pitch, yaw, 0)
 	var hs := 0.0 if spectating else Vector2(state[3], state[5]).length()
-	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0), minf(1.0, delta * 5.0))  # widens with speed
+	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0) * Settings.speed_view, minf(1.0, delta * 5.0))  # widens with speed
 	MapDraw.place_movers(map_root, world, base_tick + (seq - base_ack) - 1.0 + Engine.get_physics_interpolation_fraction())
 	_match_update(now)
 	stars.position = cam.position
@@ -2349,7 +2482,7 @@ func _process(delta: float) -> void:
 		shown_weapon = weapon
 		sfx.play("switch")
 	flash = maxf(0.0, flash - delta * 1.2)
-	hud_flash.color.a = flash
+	hud_flash.color.a = flash * Settings.flashes
 	var reveal_owner: int = _terminals_update(now)[0]
 	if reveal_owner >= 0 and reveal_owner != my_id:
 		my_glow = 1.0  # everyone but the intruder is lit up
@@ -2399,7 +2532,7 @@ func _process(delta: float) -> void:
 			mat.set_shader_parameter("tint", Vector3(oc.r, oc.g, oc.b))
 		var bright := lerpf(DIM * (0.4 if ghost else 1.0), 1.5, pl["glow"])
 		if pbits & (1 << P_OVERVOLT):  # crackles with charge
-			bright = maxf(bright, 1.2 + 0.8 * absf(sin(now * 23.0 + id)))
+			bright = maxf(bright, 1.2 + 0.8 * absf(sin(now * 23.0 + id)) * Settings.flashes)
 		mat.set_shader_parameter("brightness", bright)
 		var tr: Trail = pl["trail"]
 		if not ghost or burning:
@@ -2446,7 +2579,7 @@ func _process(delta: float) -> void:
 		if my_powers[p] > 0:
 			plist += "%s%s %d" % ["   " if plist != "" else "", POWER_NAMES[p], my_powers[p]]
 	hud_power.text = "" if spectating else plist
-	hud_volt.color.a = 0.05 + 0.03 * sin(now * 9.0) if my_powers[P_OVERVOLT] > 0 and not spectating else 0.0
+	hud_volt.color.a = (0.05 + 0.03 * sin(now * 9.0)) * Settings.flashes if my_powers[P_OVERVOLT] > 0 and not spectating else 0.0
 	var count := "" if weapon == 0 else " %d" % ammo[weapon]
 	if weapon == W_PIZZA:
 		count = "  ARMED - FIRE TO OPEN" if pizza_arm == 0 else "  ARMING %d" % pizza_arm
@@ -2470,11 +2603,19 @@ func _process(delta: float) -> void:
 		shot_tick = 0
 		get_viewport().get_texture().get_image().save_png(shot_path)
 		print("saved ", shot_path)
-	hud_pizza.color.a = pizza_flash * pizza_flash
+	hud_pizza.color.a = pizza_flash * pizza_flash * Settings.flashes
 	pizza_node.rotation.y += delta * 3.0
 	for node in item_nodes:
 		node.rotation.y += delta * 2.0
-	cross.text = "x" if now - hit_time < 0.15 else "+"
+	cross.queue_redraw()
+	var cap := ""
+	if Settings.captions:
+		for c: Array in captions:
+			if now - c[1] < 3.5:
+				var line := str(c[0])
+				cap += ("\n" if cap != "" else "") + line.substr(0, 1).to_upper() + line.substr(1)
+	hud_caption.text = cap
+	hud_caption.visible = cap != ""
 	var lines := ""
 	for item: Array in feed:
 		if now - item[1] < 5.0:

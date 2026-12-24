@@ -13,6 +13,7 @@ import (
 	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
@@ -124,6 +125,18 @@ func (s *Server) auth(addr *net.UDPAddr, key string, d []byte) {
 		s.conn.WriteToUDP([]byte{SDenied, DenySignature}, addr)
 		return
 	}
+	if s.Password != "" {
+		// an optional password follows the key: length u8, then the text
+		rest := d[3+sl+3+len(name)+len(keyPEM):]
+		pw := []byte{}
+		if len(rest) >= 1 && len(rest) >= 1+int(rest[0]) {
+			pw = rest[1 : 1+int(rest[0])]
+		}
+		if subtle.ConstantTimeCompare(pw, []byte(s.Password)) != 1 {
+			s.conn.WriteToUDP([]byte{SDenied, DenyPassword}, addr)
+			return
+		}
+	}
 	if _, banned := s.bans[fp]; banned {
 		s.conn.WriteToUDP([]byte{SDenied, DenyBanned}, addr)
 		return
@@ -136,7 +149,7 @@ func (s *Server) auth(addr *net.UDPAddr, key string, d []byte) {
 		s.conn.WriteToUDP([]byte{SFull}, addr)
 		return
 	}
-	c := &Client{id: id, addr: addr, name: cleanName(name) + "#" + fp[:8], fp: fp, credit: 2, heard: time.Now()}
+	c := &Client{id: id, addr: addr, name: cleanName(name) + "#" + fp[:8], fp: fp, credit: 2, heard: time.Now(), active: s.tick}
 	s.join(key, c)
 	s.welcome(c)
 	s.sendMatch()
@@ -147,5 +160,7 @@ func (s *Server) welcome(c *Client) {
 	out := []byte{SWelcome, c.id, 0, 0, 0, 0, 0, 0, s.mapSerial}
 	binary.LittleEndian.PutUint16(out[2:], uint16(chunks))
 	binary.LittleEndian.PutUint32(out[4:], uint32(len(s.m.Text)))
+	motd := []byte(s.MOTD) // the welcome is repeated until it arrives, so the message always does
+	out = append(append(out, uint8(len(motd))), motd...)
 	s.send(c, out)
 }

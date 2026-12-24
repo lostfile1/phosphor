@@ -12,7 +12,14 @@ import (
 	"strings"
 )
 
-const DenyBanned, DenyKicked = 4, 5
+const DenyBanned, DenyKicked, DenyPassword, DenyShutdown = 4, 5, 6, 7
+
+// Chat flood control: more than FloodLines lines in FloodWindow mutes a player for FloodMute.
+const (
+	FloodLines  = 6
+	FloodWindow = 10 * TickRate
+	FloodMute   = 30 * TickRate
+)
 
 func (s *Server) say(from uint8, text string) {
 	text = cleanText([]byte(text), 120, "")
@@ -37,6 +44,23 @@ func (s *Server) chat(c *Client, text string) {
 		return
 	}
 	c.lastChat = s.tick
+	if s.tick < c.mutedUntil {
+		if s.tick-c.mutedTold > 3*TickRate {
+			c.mutedTold = s.tick
+			s.notice(c, fmt.Sprintf("You are muted for sending too many messages (%d s left)", (c.mutedUntil-s.tick)/TickRate+1))
+		}
+		return
+	}
+	if s.tick-c.floodStart > FloodWindow {
+		c.floodStart, c.floodCount = s.tick, 0
+	}
+	if c.floodCount++; c.floodCount > FloodLines && !s.isAdmin(c) {
+		c.mutedUntil = s.tick + FloodMute
+		c.mutedTold = s.tick
+		s.notice(c, "Slow down: you are muted for 30 seconds")
+		log.Printf("muted %s for flooding the chat", c.name)
+		return
+	}
 	if strings.HasPrefix(text, "/") {
 		if !s.isAdmin(c) {
 			s.say(255, c.name+": you are not an admin on this server")
@@ -79,7 +103,7 @@ func (s *Server) command(line string) string {
 	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), f[0]))
 	switch strings.ToLower(f[0]) {
 	case "help":
-		return "commands: status, kick <id or name>, ban <id or name>, unban <fingerprint>, bans, maps, map <name>, next, restart, mode <ffa|tdm|ctf>, bots <n>, say <text>"
+		return "commands: status, kick <id or name>, ban <id or name>, unban <fingerprint>, bans, maps, map <name>, next, restart, mode <ffa|tdm|ctf>, bots <n>, say <text>; on the server console also: quit"
 	case "status":
 		list := s.everyone()
 		sort.Slice(list, func(i, j int) bool { return list[i].id < list[j].id })

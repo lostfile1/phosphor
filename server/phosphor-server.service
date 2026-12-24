@@ -1,0 +1,32 @@
+# Run a Phosphor server as a systemd service.
+#
+# 1. Put the server folder somewhere, for example /opt/phosphor/server, with
+#    phosphor-server, the maps folder and a server.cfg (see server.cfg.example).
+# 2. Create a user for it:   sudo useradd --system --home /opt/phosphor phosphor
+#    and let it write bans.txt:   sudo chown phosphor /opt/phosphor/server
+# 3. Copy this file to /etc/systemd/system/, fix the paths below if needed, then
+#      sudo systemctl daemon-reload
+#      sudo systemctl enable --now phosphor-server
+# 4. Logs:   journalctl -u phosphor-server -f
+#
+# Stopping the service tells connected players the server shut down.
+
+[Unit]
+Description=Phosphor game server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=phosphor
+WorkingDirectory=/opt/phosphor/server
+ExecStart=/opt/phosphor/server/phosphor-server -config server.cfg
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/phosphor/server
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

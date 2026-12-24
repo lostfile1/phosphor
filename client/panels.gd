@@ -25,35 +25,66 @@ class SettingsPanel extends PanelContainer:
 		for side in ["left", "right", "top", "bottom"]:
 			margin.add_theme_constant_override("margin_" + side, 18)
 		add_child(margin)
-		var box := VBoxContainer.new()
-		box.custom_minimum_size = Vector2(520, 0)
-		box.add_theme_constant_override("separation", 6)
-		margin.add_child(box)
-		UI.label(box, "SETTINGS", 26)
+		var outer := VBoxContainer.new()
+		outer.custom_minimum_size = Vector2(560, 0)
+		outer.add_theme_constant_override("separation", 6)
+		margin.add_child(outer)
+		UI.label(outer, "SETTINGS", 26)
+		var tabs := TabContainer.new()
+		tabs.custom_minimum_size = Vector2(560, 400)
+		outer.add_child(tabs)
+		var page := func(title: String) -> VBoxContainer:
+			var scroll := ScrollContainer.new()
+			scroll.name = title
+			scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+			tabs.add_child(scroll)
+			var p := VBoxContainer.new()
+			p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			p.add_theme_constant_override("separation", 6)
+			scroll.add_child(p)
+			return p
+
+		# --- game
+		var box: VBoxContainer = page.call("Game")
 		_slider(box, "Mouse sensitivity", 0.1, 4.0, 0.05, Settings.sens, func(v: float) -> void: Settings.sens = v)
 		_slider(box, "Field of view", 70, 130, 1, Settings.fov, func(v: float) -> void: Settings.fov = v)
+		_check(box, "Invert mouse up and down", Settings.invert_y, func(on: bool) -> void: Settings.invert_y = on)
+		_check(box, "Record matches for replays", Settings.record, func(on: bool) -> void: Settings.record = on)
+
+		# --- sound
+		box = page.call("Sound")
 		_slider(box, "Volume", 0, 1, 0.05, Settings.volume, func(v: float) -> void:
 			Settings.volume = v
 			Settings.apply_audio())
 		_slider(box, "Announcer", 0, 1, 0.05, Settings.voice, func(v: float) -> void: Settings.voice = v)
 		_slider(box, "Sound effects", 0, 1, 0.05, Settings.effects, func(v: float) -> void: Settings.effects = v)
 		_slider(box, "Music", 0, 1, 0.05, Settings.music, func(v: float) -> void: Settings.music = v)
-		var quips := CheckBox.new()
-		quips.text = "Announcer makes remarks about how you are doing"
-		quips.button_pressed = Settings.chatter
-		quips.toggled.connect(func(on: bool) -> void: Settings.chatter = on)
-		box.add_child(quips)
-		var rec := CheckBox.new()
-		rec.text = "Record matches for replays"
-		rec.button_pressed = Settings.record
-		rec.toggled.connect(func(on: bool) -> void: Settings.record = on)
-		box.add_child(rec)
-		var inv := CheckBox.new()
-		inv.text = "Invert mouse up and down"
-		inv.button_pressed = Settings.invert_y
-		inv.toggled.connect(func(on: bool) -> void: Settings.invert_y = on)
-		box.add_child(inv)
-		UI.label(box, "Keys (click one, then press the new key; Esc cancels)", 14)
+		_check(box, "Announcer makes remarks about how you are doing", Settings.chatter, func(on: bool) -> void: Settings.chatter = on)
+
+		# --- accessibility
+		box = page.call("Accessibility")
+		UI.label(box, "Seeing", 18)
+		_slider(box, "Screen flashes", 0, 1, 0.05, Settings.flashes, func(v: float) -> void: Settings.flashes = v)
+		UI.label(box, "Hit flashes, the yellow pizza-time flash and the overvolt shimmer. 0 turns them off;\nthe text alerts still show.", 12, Color(0.4, 0.7, 0.7))
+		_slider(box, "View widens at speed", 0, 1, 0.05, Settings.speed_view, func(v: float) -> void: Settings.speed_view = v)
+		_slider(box, "Floor ripples", 0, 1, 0.05, Settings.ripples, func(v: float) -> void: Settings.ripples = v)
+		_slider(box, "Text size", 0.75, 1.75, 0.05, Settings.text_size, func(v: float) -> void: Settings.text_size = v)
+		UI.label(box, "Text size takes effect when you press Done.", 12, Color(0.4, 0.7, 0.7))
+		_choice(box, "Team colours", Settings.PALETTES.map(func(p: Array) -> String: return p[0]), Settings.palette,
+			func(i: int) -> void: Settings.palette = i)
+		UI.label(box, "Flags and bases change colour from the next map.", 12, Color(0.4, 0.7, 0.7))
+		UI.label(box, "Crosshair", 18)
+		_choice(box, "Shape", Settings.CROSS_STYLES, Settings.cross_style, func(i: int) -> void: Settings.cross_style = i)
+		_choice(box, "Colour", Settings.CROSS_COLORS.map(func(c: Array) -> String: return c[0]), Settings.cross_color,
+			func(i: int) -> void: Settings.cross_color = i)
+		_slider(box, "Size", 0.5, 3.0, 0.1, Settings.cross_size, func(v: float) -> void: Settings.cross_size = v)
+		UI.label(box, "Hearing", 18)
+		_check(box, "Captions: show what the announcer says", Settings.captions, func(on: bool) -> void: Settings.captions = on)
+		_check(box, "Arrows around the crosshair point to whoever hits you", Settings.damage_arrows, func(on: bool) -> void: Settings.damage_arrows = on)
+
+		# --- keys
+		box = page.call("Keys")
+		UI.label(box, "Click a key, then press the new one (Esc cancels)", 14)
 		var grid := GridContainer.new()
 		grid.columns = 4
 		grid.add_theme_constant_override("h_separation", 12)
@@ -69,7 +100,7 @@ class SettingsPanel extends PanelContainer:
 		UI.label(box, "Weapons are on 1-4 and the mouse wheel. Fire is the left mouse button.", 14, Color(0.4, 0.7, 0.7))
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
-		box.add_child(row)
+		outer.add_child(row)
 		var reset := Button.new()
 		reset.text = "Default keys"
 		reset.pressed.connect(func() -> void:
@@ -99,6 +130,25 @@ class SettingsPanel extends PanelContainer:
 		s.value_changed.connect(func(v: float) -> void:
 			shown.text = str(snappedf(v, step))
 			on_change.call(v))
+
+	func _check(box: Node, title: String, value: bool, on_change: Callable) -> void:
+		var c := CheckBox.new()
+		c.text = title
+		c.button_pressed = value
+		c.toggled.connect(on_change)
+		box.add_child(c)
+
+	func _choice(box: Node, title: String, options: Array, value: int, on_change: Callable) -> void:
+		var row := HBoxContainer.new()
+		box.add_child(row)
+		var name_label := UI.label(row, title, 14)
+		name_label.custom_minimum_size = Vector2(170, 0)
+		var pick := OptionButton.new()
+		for o: String in options:
+			pick.add_item(o)
+		pick.selected = value
+		pick.item_selected.connect(on_change)
+		row.add_child(pick)
 
 	func _refresh_keys() -> void:
 		for action: String in key_buttons:
@@ -214,10 +264,12 @@ class ServerBrowser extends PanelContainer:
 			var players := b.get_u8()
 			var slots := b.get_u8()
 			var mode := b.get_u8()
+			var locked := mode & 0x80 != 0  # needs a password
+			mode &= 0x7f
 			var server_name := b.get_utf8_string(b.get_u8())
 			var map_name := b.get_utf8_string(b.get_u8())
 			addresses.append("%s:%d" % [ip, port])
-			list.add_item("%s   -   %s   -   %s   -   %d/%d" % [server_name, map_name, MODES[mode] if mode < 3 else "?", players, slots])
+			list.add_item("%s%s   -   %s   -   %s   -   %d/%d" % ["[password] " if locked else "", server_name, map_name, MODES[mode] if mode < 3 else "?", players, slots])
 		status.text = "%d server%s. Click one to join." % [addresses.size(), "" if addresses.size() == 1 else "s"] if addresses.size() > 0 else "No servers are listed right now"
 
 

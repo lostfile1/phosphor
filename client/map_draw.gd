@@ -15,7 +15,7 @@ const TERM_COLOR := Color(1.0, 0.25, 0.95)
 const PIZZA_COLOR := Color(1.0, 0.85, 0.1)
 const TELE_COLOR := Color(0.7, 0.35, 1.0)
 const MOVER_COLOR := Color(0.75, 1.0, 0.95)
-const TEAM_COLORS := [Color(1.0, 0.22, 0.15), Color(0.3, 0.5, 1.0)]
+static var TEAM_COLORS := [Color(1.0, 0.22, 0.15), Color(0.3, 0.5, 1.0)]  # set from the colour setting
 const TEAM_NAMES := ["RED", "BLUE"]
 
 

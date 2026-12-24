@@ -1,0 +1,42 @@
+# Phosphor server settings. Copy this to server.cfg, change what you like, and
+# start the server with:   phosphor-server -config server.cfg
+# Each line is "option = value"; # starts a comment. Anything given on the
+# command line wins over this file. Run phosphor-server -h for every option.
+
+name = "Phosphor server"
+port = 27960
+players = 16
+
+# the first map, and the rotation (empty = every .map next to the first one)
+map = maps/arena.map
+maps =
+
+# ffa, tdm or ctf
+mode = ffa
+fraglimit = 20
+caplimit = 5
+timelimit = 600
+
+# bots fill empty slots and make way for people
+bots = 4
+botskill = 3
+
+# rare pickups: average seconds before they appear (0 = never)
+pizza = 300
+disco = 240
+
+# shown to each player as they join
+motd = "Welcome to Phosphor. Be nice."
+
+# players who stand still this many seconds are moved to spectating (0 = never)
+afk = 120
+
+# needed to join; leave empty for an open server. It is sent without
+# encryption, so do not reuse a password you care about.
+password =
+
+# key fingerprints (from /players or the log) allowed to use /commands in chat
+admins =
+
+# list this server on a master server (host:port), so it shows in the game's server list
+master =

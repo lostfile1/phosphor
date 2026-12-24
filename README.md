@@ -66,6 +66,10 @@ The downloads are not signed, so the first time:
 - Play Offline: one button starts a private match against bots
 - Replays: matches are recorded and can be watched back from any angle
 - Downloadable builds for Linux, Windows and macOS, and tests that run on every push
+- Accessibility options: flash strength, motion, colour-blind team colours,
+  text size, captions, damage arrows, crosshair choices
+- Server hosting: config file, passwords, a welcome message, chat flood
+  control, idle players moved to spectating, clean shutdown, a systemd service
 - An in-game map editor
 
 ## Run it from the source
@@ -98,6 +102,10 @@ Server options:
     -admins fp1,fp2        key fingerprints allowed to use /commands in chat
     -bind 127.0.0.1        listen on one address only (this keeps a server private to the computer)
     -exit-when-empty 20    shut down after this many seconds with nobody connected
+    -password secret       players need it to join (see Hosting a server)
+    -motd "Hello"          message shown to each player as they join
+    -afk 120               seconds idle before a player is moved to spectating; 0 = never
+    -config server.cfg     read any of these options from a file
 
 ## Matches, modes and bots
 
@@ -151,6 +159,34 @@ stored in Godot's user data folder for Phosphor, under `replays` (the Show
 folder button opens it); `client/replay.gd` describes the file. A recording
 plays only in the version of the game that made it.
 
+## Hosting a server
+
+Put your settings in a file instead of on the command line: copy
+`server/server.cfg.example` to `server.cfg`, edit it, and run
+`phosphor-server -config server.cfg` (or `go run . -config server.cfg`). Each
+line is `option = value`, with the same names as the options above; anything
+given on the command line as well wins over the file.
+
+- **Password:** with `-password`, the server list shows `[password]` before
+  the name, and players type it in the Password box under the address. It
+  travels without encryption, so treat it as a door lock for friends, not as
+  security, and don't reuse a password you care about.
+- **Welcome message:** `-motd` appears in each player's chat as they join.
+- **Chat flood control:** more than 6 lines in 10 seconds mutes a player for
+  30 seconds (admins are exempt). Lines are also limited to two a second.
+- **Idle players:** after `-afk` seconds without moving, looking around or
+  firing (120 by default), a player is moved to spectating and told why, so
+  they stop filling a slot and feeding frags. The spectate key brings them back.
+- **Shutting down:** Ctrl-C, `quit` typed into the server's terminal, or
+  stopping the service tells every connected player "The server shut down",
+  instead of leaving them waiting for a connection that has gone quiet.
+- **Running it as a service on Linux:** `server/phosphor-server.service` is a
+  systemd unit with the steps to install it written at the top. Logs then go
+  to `journalctl -u phosphor-server`.
+
+Open UDP port 27960 (or your `-port`) on your router and firewall so players
+can reach you.
+
 ## Server list
 
 `master/` is a tiny separate program that keeps the list. Run it on a machine
@@ -173,6 +209,7 @@ Type commands into the terminal the server is running in, or in game chat as
     mode <ffa|tdm|ctf>      switch game mode
     bots <n>                change the bot fill
     say <text>              message from the server
+    quit                    shut the server down (only in the server's terminal, not chat)
 
 Your own fingerprint is shown by `status`. The eight characters after the `#`
 in a name are its start; `-admins` accepts those, but the full fingerprint is
@@ -184,12 +221,36 @@ WASD move, mouse aim, left click fire, 1-4 or mouse wheel to switch weapons,
 Space jump (hold it to keep hopping), E breaches a terminal, T or Enter chats,
 Tab shows the scoreboard, G taunts, F2 switches between playing and watching,
 Esc frees the mouse (and shows Disconnect and Settings).
-Movement, chat and scoreboard keys, mouse sensitivity, field of view and volumes
-are in Settings, in the menu or in game.
+Settings (in the menu or in game) has four tabs: Game (mouse sensitivity,
+field of view, invert mouse, replays), Sound, Accessibility (below) and Keys,
+where every key can be changed.
 
 While watching (F2) you fly with the movement keys; click to ride behind the
 next player, right click to fly free again. Spectators can chat and vote but
 cannot be seen or hit. Up to 8 can watch.
+
+## Accessibility
+
+![Captions, a damage arrow, a larger circle crosshair and bigger text](docs/screenshots/accessibility.png)
+
+In Settings, Accessibility:
+
+- **Screen flashes:** strength of the red hit flash, the yellow pizza-time
+  flash and the overvolt shimmer, from full to off. The text alerts still
+  show when flashes are off.
+- **View widens at speed:** how much the field of view stretches when you
+  run fast; turn it down if the motion bothers you.
+- **Floor ripples:** brightness of the rings of light that run through the map.
+- **Text size:** scales the menus and the HUD, from 75% to 175%.
+- **Team colours:** standard red and blue, red-green friendly orange and blue,
+  or high contrast yellow and purple. Teams keep their names (RED and BLUE).
+  Flags and bases take the new colours from the next map.
+- **Crosshair:** cross, dot, circle, or cross and dot, in five colours and any
+  size from half to three times. A hit still shows as a white X.
+- **Captions:** what the announcer says, written above the bottom of the screen.
+- **Damage arrows:** a red arc around the crosshair points to whoever hit you.
+
+These are saved with the rest of the settings.
 
 ## Weapons and pickups
 
@@ -410,6 +471,7 @@ license. The export settings are in `client/export_presets.cfg`.
   Box. Cooldowns must match the `WEAPONS` table in `client/main.gd`. Hits are
   judged against where the shooter saw the target (lag compensation).
 - `server/power.go`: power-ups.
+- `server/polish.go`: config file, notices, idle players, shutdown.
 - `server/match.go`: matches, teams, capture the flag, map rotation and vote.
   `server/bots.go`: bots. `server/admin.go`: chat, commands, bans.
   `server/auth.go`: login. `server/main.go`: networking (UDP, 60 ticks a
