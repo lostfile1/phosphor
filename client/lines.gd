@@ -101,19 +101,19 @@ func drop_front(n: int) -> void:
 
 
 ## A line whose two ends were "born" at different times, for fading trails.
+## Two triangles, six corners; written in three bulk appends because this runs
+## for every line of every effect, trail and letter.
 func add_timed(a: Vector3, b: Vector3, c: Color, ta: float, tb: float) -> void:
-	for k in 6:
-		var at_b: bool = K_END[k]
-		var o := a if at_b else b
-		verts.append(b if at_b else a)
-		c0.append(o.x)
-		c0.append(o.y)
-		c0.append(o.z)
-		c0.append(K_SIDE[k])
-		c1.append(c.r)
-		c1.append(c.g)
-		c1.append(c.b)
-		c1.append(-(1.0 + tb) if at_b else 1.0 + ta)
+	# corners 0..5 sit at a, a, b, a, b, b; each also carries the other end
+	verts.append_array(PackedVector3Array([a, a, b, a, b, b]))
+	c0.append_array(PackedFloat32Array([
+		b.x, b.y, b.z, -1.0, b.x, b.y, b.z, 1.0, a.x, a.y, a.z, 1.0,
+		b.x, b.y, b.z, -1.0, a.x, a.y, a.z, 1.0, a.x, a.y, a.z, -1.0]))
+	var sa := 1.0 + ta
+	var sb := -(1.0 + tb)
+	c1.append_array(PackedFloat32Array([
+		c.r, c.g, c.b, sa, c.r, c.g, c.b, sa, c.r, c.g, c.b, sb,
+		c.r, c.g, c.b, sa, c.r, c.g, c.b, sb, c.r, c.g, c.b, sb]))
 
 
 func is_empty() -> bool:

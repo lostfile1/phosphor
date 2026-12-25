@@ -6,3 +6,4 @@ master/master
 dist/
 server/phosphor-server
 server/phosphor-server.exe
+*.test

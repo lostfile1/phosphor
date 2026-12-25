@@ -450,6 +450,14 @@ More testing tools, for running by hand:
   `-- --chaos` also chats, taunts, votes, switches weapons, breaches
   terminals and drops in and out of spectating; `-- --server=host:port`
   picks the server.
+- Performance: `-- --bot --perf` prints, every 5 seconds, how long each part
+  of the frame takes (average and worst), and `-- --render-bench` measures
+  frames per second from a fixed spot. In `server/`, `go test -bench Step`
+  times a full 16-player server tick, and `go test -run Bandwidth -v` shows
+  how much each player receives. Measured: a 16-player tick takes about 40
+  microseconds on the server, each player receives about 33 KB/s, and the
+  game's own work per frame is about 1 ms (the rest is drawing, which is
+  light: about 40 draw calls).
 
 `.github/workflows/release.yml` builds the downloads. Push a version tag to
 publish a release:

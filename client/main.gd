@@ -134,7 +134,9 @@ var ripple_next := 0
 var marks: Array = []          # scorch rings left by rockets: [position, time]
 var debris: Array = []         # pieces of fragged players: [start, velocity, colour, time, direction]
 var board_nodes: Array[MeshInstance3D] = []
-var board_shown := ""
+var board_shown := ["", "", ""]   # the text on each row, so only a changed row is rebuilt
+var board_rows: Array[ArrayMesh] = [ArrayMesh.new(), ArrayMesh.new(), ArrayMesh.new()]  # shared by every wall
+var board_roots: Array[Node3D] = []
 var board_at := -10.0
 var banner := ""               # short-lived headline for the scoreboard walls
 var banner_until := -10.0
@@ -206,6 +208,9 @@ var bot_walk := false
 var bot_chaos := false
 var test_server := ""
 var bad_welcomes := 0
+var perf_on := false             # --perf: time each part of the frame (test output)
+var perf_acc := {}               # part -> [total microseconds, worst, count]
+var perf_since := 0.0
 var serial_misses := 0
 var bot_worst := 0.0
 var bot_fix := 0.0
@@ -275,6 +280,10 @@ func _ready() -> void:
 			(func() -> void: editor.self_test(arg.substr(14))).call_deferred()
 		elif arg.begins_with("--server="):  # test hook: which server the test client joins
 			test_server = arg.substr(9)
+		elif arg == "--render-bench":  # test hook: frames per second from a fixed spot, with settings changed
+			_render_bench.call_deferred()
+		elif arg == "--perf":
+			perf_on = true
 		elif arg == "--chaos":  # bot that also chats, taunts, votes, watches, breaches and switches at random
 			bot = true
 			bot_chaos = true
@@ -1138,10 +1147,13 @@ func _clear_map() -> void:
 	term_states.clear()
 	for fn in flag_nodes:
 		fn.visible = false
-	for bn in board_nodes:
-		bn.queue_free()
+	for root in board_roots:
+		root.queue_free()
+	board_roots.clear()
 	board_nodes.clear()
-	board_shown = ""
+	board_shown = ["", "", ""]
+	for rm in board_rows:
+		rm.clear_surfaces()
 	marks.clear()
 	debris.clear()
 	disco_node.visible = false
@@ -1326,6 +1338,70 @@ static func _read_text(b: StreamPeerBuffer, n: int) -> String:
 	return b.get_utf8_string(mini(n, b.get_available_bytes()))
 
 
+func _render_bench() -> void:
+	_connect_pressed()
+	while not (mode == PLAYING and have_state):
+		await get_tree().process_frame
+	await get_tree().create_timer(3.0).timeout
+	spectating = true  # a fixed camera, looking across the map
+	spec_follow = -1
+	spec_pos = Vector3(0, 9, 24)
+	yaw = 0.0
+	pitch = -0.25
+	var measure := func(label: String) -> void:
+		await get_tree().create_timer(1.0).timeout
+		var f0 := Engine.get_frames_drawn()
+		var t0 := Time.get_ticks_usec()
+		await get_tree().create_timer(6.0).timeout
+		print("render: %-34s %.1f fps, %d draw calls, %d triangles, %d objects drawn" % [label, (Engine.get_frames_drawn() - f0) / ((Time.get_ticks_usec() - t0) / 1e6),
+			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+			Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)])
+	await measure.call("as normal")
+	var keep_ripple := func() -> void: _ripple(Vector3(0, 0, 0), 1.0)
+	var t := Timer.new()
+	t.wait_time = 0.3
+	t.timeout.connect(keep_ripple)
+	add_child(t)
+	t.start()
+	await measure.call("with ripples running all the time")
+	t.stop()
+	await get_tree().create_timer(2.0).timeout
+	Settings.ripples = 0.0
+	await measure.call("ripples off in settings")
+	Settings.ripples = 1.0
+	get_tree().quit()
+
+
+func _perf(part: String, since_usec: int) -> void:
+	if not perf_on:
+		return
+	var us := Time.get_ticks_usec() - since_usec
+	var a: Array = perf_acc.get(part, [0, 0, 0])
+	perf_acc[part] = [a[0] + us, maxi(a[1], us), a[2] + 1]
+
+
+func _perf_report() -> void:
+	if not perf_on or _now() - perf_since < 5.0:
+		return
+	perf_since = _now()
+	var line := "perf:"
+	var parts: Array = perf_acc.keys()
+	parts.sort()
+	for k: String in parts:
+		var a: Array = perf_acc[k]
+		line += "  %s avg %.2f ms max %.2f" % [k, a[0] / 1000.0 / maxf(a[2], 1), a[1] / 1000.0]
+	line += "  | fps %d, nodes %d, players %d, trail lines %d" % [Engine.get_frames_per_second(), Performance.get_monitor(Performance.OBJECT_NODE_COUNT), players.size(), _trail_lines()]
+	print(line)
+	perf_acc.clear()
+
+
+func _trail_lines() -> int:
+	var n := my_trail.lines.verts.size() / 6
+	for id: int in players:
+		n += (players[id]["trail"] as Trail).lines.verts.size() / 6
+	return n
+
+
 func _chat_line(text: String) -> void:
 	chat_log.append([text, _now()])
 	if bot:
@@ -1351,11 +1427,23 @@ func _start_playing() -> void:
 		add_child(node)
 		item_nodes.append(node)
 	for bd: Array in m["boards"]:
-		var bn := MeshInstance3D.new()
-		bn.mesh = ArrayMesh.new()
-		bn.material_override = Lines.material(5.0)
-		add_child(bn)
-		board_nodes.append(bn)
+		# each wall shows the same three rows of text: the rows are built once, in the wall's
+		# own space, and every wall places and scales them with its transform
+		var root := Node3D.new()
+		var n: Vector3 = [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD][bd[1]]  # the way it faces
+		var right := (-n).cross(Vector3.UP)  # so the text reads left to right for someone facing it
+		var h: float = bd[2]
+		root.transform = Transform3D(Basis(right * h, Vector3.UP * h, n * h), bd[0] + n * 0.08)
+		var mat := Lines.material(5.0)
+		for row in 3:
+			var bn := MeshInstance3D.new()
+			bn.mesh = board_rows[row]
+			bn.material_override = mat
+			bn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(bn)
+			board_nodes.append(bn)
+		add_child(root)
+		board_roots.append(root)
 	first_blood = false
 	terminals = m["terminals"]
 	for t: Array in terminals:
@@ -2045,7 +2133,9 @@ func _physics_process(delta: float) -> void:
 	if replaying:
 		_replay_step(delta)
 		return
+	var pp := Time.get_ticks_usec()
 	_poll()
+	_perf("network+reconcile", pp)
 	if mode == MENU:
 		return
 	if bot_chaos and spectating and randi() % 240 == 0:
@@ -2240,8 +2330,28 @@ func _trail_add(tr: Trail, pos: Vector3, speed: float, now: float) -> void:
 		tr.lines.commit(tr.mesh)
 
 
+# Directions and circle points the effects reuse every frame, worked out once.
+static var FX_SPARK: Array[Vector3] = []
+static var FX_SHARD: Array[Vector3] = []
+static var FX_RING16: Array[Vector2] = []
+static var FX_RING12: Array[Vector3] = []
+
+
+static func _fx_tables() -> void:
+	for k in 7:
+		FX_SPARK.append(Vector3(sin(k * 2.4), cos(k * 1.7), sin(k * 4.1 + 1.0)).normalized())
+	for k in 10:
+		FX_SHARD.append(Vector3(sin(k * 2.4 + 0.5), cos(k * 1.3), sin(k * 3.7)).normalized())
+	for k in 17:
+		FX_RING16.append(Vector2(cos(k * TAU / 16.0), sin(k * TAU / 16.0)))
+	for k in 13:
+		FX_RING12.append(Vector3(cos(k * TAU / 12.0), 0, sin(k * TAU / 12.0)))
+
+
 ## Builds this frame's beams, sparks, bursts and rockets.
 func _fx_draw(now: float) -> void:
+	if FX_SPARK.is_empty():
+		_fx_tables()
 	fxl = Lines.new()
 	beams = beams.filter(func(x: Array) -> bool: return now - x[3] < x[4])
 	for bm: Array in beams:
@@ -2254,9 +2364,9 @@ func _fx_draw(now: float) -> void:
 		var c: Color = sp[2]
 		var f := (1.0 - t) * 1.3
 		var at: Vector3 = sp[0]
-		for k in 7:  # a little star of lines flying outward
-			var d := Vector3(sin(k * 2.4), cos(k * 1.7), sin(k * 4.1 + 1.0)).normalized()
-			fxl.add(at + d * t * 0.25, at + d * (0.1 + t * 0.6), Color(c.r * f, c.g * f, c.b * f))
+		var sc := Color(c.r * f, c.g * f, c.b * f)
+		for d: Vector3 in FX_SPARK:  # a little star of lines flying outward
+			fxl.add(at + d * t * 0.25, at + d * (0.1 + t * 0.6), sc)
 	booms = booms.filter(func(x: Array) -> bool: return now - x[1] < 0.4)
 	for bo: Array in booms:
 		var t: float = (now - bo[1]) / 0.4
@@ -2265,19 +2375,13 @@ func _fx_draw(now: float) -> void:
 		var bc: Color = bo[2]
 		var c := Color(bc.r * f, bc.g * f, bc.b * f)
 		var centre: Vector3 = bo[0]
-		for axis in 3:  # three rings, one around each axis
-			var u := (axis + 1) % 3
-			var v := (axis + 2) % 3
-			for k in 16:
-				var p := centre
-				var q := centre
-				p[u] += cos(k * TAU / 16.0) * r
-				p[v] += sin(k * TAU / 16.0) * r
-				q[u] += cos((k + 1) * TAU / 16.0) * r
-				q[v] += sin((k + 1) * TAU / 16.0) * r
-				fxl.add(p, q, c)
-		for k in 10:  # and shards thrown outward
-			var d := Vector3(sin(k * 2.4 + 0.5), cos(k * 1.3), sin(k * 3.7)).normalized()
+		for k in 16:  # three rings, one around each axis
+			var p: Vector2 = FX_RING16[k] * r
+			var q: Vector2 = FX_RING16[k + 1] * r
+			fxl.add(centre + Vector3(0, p.x, p.y), centre + Vector3(0, q.x, q.y), c)
+			fxl.add(centre + Vector3(p.y, 0, p.x), centre + Vector3(q.y, 0, q.x), c)
+			fxl.add(centre + Vector3(p.x, p.y, 0), centre + Vector3(q.x, q.y, 0), c)
+		for d: Vector3 in FX_SHARD:  # and shards thrown outward
 			fxl.add(centre + d * r * 0.7, centre + d * r * 1.15, c)
 	for rid: int in rockets:
 		var rk: Array = rockets[rid]
@@ -2292,11 +2396,10 @@ func _fx_draw(now: float) -> void:
 		var c := Color(0.55 * f, 0.2 * f, 0.05 * f)
 		var at: Vector3 = mk[0]
 		for k in 12:
-			var a0 := k * TAU / 12.0
-			var a1 := (k + 1) * TAU / 12.0
-			fxl.add(at + Vector3(cos(a0), 0, sin(a0)) * 1.3, at + Vector3(cos(a1), 0, sin(a1)) * 1.3, c)
+			var e0: Vector3 = FX_RING12[k]
+			fxl.add(at + e0 * 1.3, at + FX_RING12[k + 1] * 1.3, c)
 			if k % 3 == 0:
-				fxl.add(at + Vector3(cos(a0), 0, sin(a0)) * 0.3, at + Vector3(cos(a0), 0, sin(a0)) * 1.0, c)
+				fxl.add(at + e0 * 0.3, at + e0, c)
 	debris = debris.filter(func(x: Array) -> bool: return now - x[3] < 3.5)
 	for db: Array in debris:
 		var t: float = now - db[3]
@@ -2310,7 +2413,17 @@ func _fx_draw(now: float) -> void:
 		var bc: Color = db[2]
 		var along: Vector3 = db[4]
 		fxl.add(p - along * 0.22, p + along * 0.22, Color(bc.r * f, bc.g * f, bc.b * f))
+	if perf_on:
+		var k := "effects lines"
+		var a: Array = perf_acc.get(k, [0, 0, 0])
+		var n := fxl.verts.size() / 6
+		perf_acc[k] = [a[0] + n * 1000, maxi(a[1], n * 1000), a[2] + 1]  # shown as "ms" but it is a count
+		var m := "effects: marks"
+		var b2: Array = perf_acc.get(m, [0, 0, 0])
+		perf_acc[m] = [b2[0] + marks.size() * 1000, maxi(b2[1], marks.size() * 1000), b2[2] + 1]
+	var pc := Time.get_ticks_usec()
 	fxl.commit(fx_mesh)
+	_perf("effects: upload", pc)
 
 
 ## Terminals: colours, the alert banner, prompts, and the effects of an active one.
@@ -2442,7 +2555,9 @@ func _match_update(now: float) -> void:
 	score_panel.visible = show
 	if now - board_at > 0.25:
 		board_at = now
+		var pb := Time.get_ticks_usec()
 		_boards_update(now)
+		_perf("scoreboards", pb)
 	for bn in board_nodes:  # a headline makes the boards pulse
 		var bm: ShaderMaterial = bn.material_override
 		bm.set_shader_parameter("brightness", 1.0 + 0.5 * sin(now * 10.0) if now < banner_until else 1.0)
@@ -2511,25 +2626,18 @@ func _board_lines(now: float) -> Array:
 
 
 func _boards_update(now: float) -> void:
-	var boards: Array = world["boards"]
-	if boards.is_empty():
+	if (world["boards"] as Array).is_empty():
 		return
 	var lines := _board_lines(now)
-	var key := "|".join(lines)
-	if key == board_shown:
-		return
-	board_shown = key
 	var colours := [Color(0.6, 1.0, 1.0), Color(1.0, 0.8, 0.2), Color(1.0, 0.3, 0.25)]
-	for i in boards.size():
-		var bd: Array = boards[i]
-		var n: Vector3 = [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD][bd[1]]  # the way the board faces
-		var right := (-n).cross(Vector3.UP)  # so the text reads left to right for someone facing it
-		var h: float = bd[2]
+	for row in 3:  # rebuild only a row whose text changed (most seconds, just the clock)
+		if lines[row] == board_shown[row]:
+			continue
+		board_shown[row] = lines[row]
+		var size := 1.0 if row != 1 else 0.75  # in units of the wall's letter height
 		var l := Lines.new()
-		for row in 3:
-			var size := h if row != 1 else h * 0.75
-			VectorFont.write(l, lines[row], bd[0] + n * 0.08 + Vector3.UP * ((1 - row) * h * 1.6 - size * 0.5), right, Vector3.UP, size, colours[row])
-		l.commit(board_nodes[i].mesh)
+		VectorFont.write(l, lines[row], Vector3.UP * ((1 - row) * 1.6 - size * 0.5), Vector3.RIGHT, Vector3.UP, size, colours[row])
+		l.commit(board_rows[row])
 
 
 ## Camera while watching: fly freely, or ride behind a player.
@@ -2557,6 +2665,13 @@ func _spectate_camera(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	var perf_frame := Time.get_ticks_usec()
+	_process_frame(delta)
+	_perf("frame (all)", perf_frame)
+	_perf_report()
+
+
+func _process_frame(delta: float) -> void:
 	var hurry := 1.0
 	if disco_state == 2:
 		hurry = 1.3
@@ -2576,7 +2691,9 @@ func _process(delta: float) -> void:
 	var hs := 0.0 if spectating else Vector2(state[3], state[5]).length()
 	cam.fov = lerpf(cam.fov, Settings.fov + clampf((hs - 10.0) * 1.1, 0.0, 14.0) * Settings.speed_view, minf(1.0, delta * 5.0))  # widens with speed
 	MapDraw.place_movers(map_root, world, base_tick + (seq - base_ack) - 1.0 + Engine.get_physics_interpolation_fraction())
+	var pt := Time.get_ticks_usec()
 	_match_update(now)
+	_perf("match", pt)
 	stars.position = cam.position
 	recoil = maxf(0.0, recoil - delta * 0.7)
 	for w in guns.size():
@@ -2588,7 +2705,10 @@ func _process(delta: float) -> void:
 		sfx.play("switch")
 	flash = maxf(0.0, flash - delta * 1.2)
 	hud_flash.color.a = flash * Settings.flashes
+	pt = Time.get_ticks_usec()
 	var reveal_owner: int = _terminals_update(now)[0]
+	_perf("terminals", pt)
+	pt = Time.get_ticks_usec()
 	if reveal_owner >= 0 and reveal_owner != my_id:
 		my_glow = 1.0  # everyone but the intruder is lit up
 
@@ -2601,6 +2721,11 @@ func _process(delta: float) -> void:
 			continue
 		var a: Array = snaps[0]
 		var b: Array = snaps[-1]
+		if perf_on:  # how often we have nothing newer to move towards (the player would stall)
+			var k := "others: stalled %"
+			var st: Array = perf_acc.get(k, [0, 0, 0])
+			var stalled: int = 100000 if rt > float(b[0]) + 0.5 else 0
+			perf_acc[k] = [st[0] + stalled, maxi(st[1], stalled), st[2] + 1]
 		for i in range(snaps.size() - 1, -1, -1):
 			if snaps[i][0] <= rt:
 				a = snaps[i]
@@ -2660,12 +2785,15 @@ func _process(delta: float) -> void:
 			print("saved ", shot_path, " while watching; following ", spec_follow, " of ", players.size())
 			shot_path = ""
 			udp.put_packet(PackedByteArray([9, 0]))  # and join the game again
+	_perf("players+trails", pt)
 	disco_was = disco_state == 2
 	if disco_state == 2:
 		my_glow = 1.0
 	disco_node.rotation.y += delta * 2.5
 	my_trail.mat.set_shader_parameter("now", now)
+	pt = Time.get_ticks_usec()
 	_fx_draw(now)
+	_perf("effects", pt)
 
 	hud_speed.text = "SPEED %3d" % int(round(hs * 32.0))  # shown in classic Quake units
 	var bars := int(round(my_glow * 10.0))
