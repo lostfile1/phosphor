@@ -46,6 +46,12 @@ static func find_server() -> Dictionary:
 
 
 ## The maps the server can play, as {name shown: full path}.
+## The tutorial map, next to the server's maps folder.
+static func tutorial_map(server_dir: String) -> String:
+	var p := server_dir.path_join("tutorial").path_join("tutorial.map")
+	return p if FileAccess.file_exists(p) else ""
+
+
 static func list_maps(server_dir: String) -> Dictionary:
 	var maps := {}
 	var dir := server_dir.path_join("maps")
@@ -62,14 +68,17 @@ static func list_maps(server_dir: String) -> Dictionary:
 
 
 ## Starts a private server. Returns [process id, port], or [-1, 0] if it could not start.
-static func start(server: Dictionary, map_path: String, mode: String, bots: int, skill: int) -> Array:
+static func start(server: Dictionary, map_path: String, mode: String, bots: int, skill: int, extra: Array = []) -> Array:
 	var port := 27970 + randi() % 1000  # out of the way of a real server, and of an old offline one
 	var args: Array = server["args"].duplicate()
 	args.append_array([
 		"-port", str(port), "-bind", "127.0.0.1", "-map", map_path, "-maps", map_path,
 		"-mode", mode, "-bots", str(bots), "-botskill", str(skill),
 		"-name", "Offline", "-exit-when-empty", "20", "-timelimit", "600",
+		"-afk", "0",  # nobody should be moved to watching in their own game
+		"-local-admins",  # so the game can run /commands on it (the tutorial adds its bot that way)
 	])
+	args.append_array(extra)  # later options win
 	var pid := OS.create_process(server["cmd"], PackedStringArray(args))
 	return [pid, port]
 

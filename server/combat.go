@@ -209,6 +209,9 @@ func (s *Server) damage(victim, attacker *Client, dmg int, weapon uint8) {
 	if s.teamMode() && attacker != nil && attacker != victim && attacker.team == victim.team {
 		return // no friendly fire
 	}
+	if attacker != nil && attacker != victim {
+		attacker.stats.damage += min(dmg, max(victim.health, 0))
+	}
 	victim.health -= dmg
 	aid := victim.id
 	if attacker != nil {
@@ -223,6 +226,8 @@ func (s *Server) damage(victim, attacker *Client, dmg int, weapon uint8) {
 		// the Pizza Box pays its holder a fixed bonus afterwards
 	} else if attacker != nil && attacker != victim {
 		attacker.frags++
+		attacker.stats.fragged(victim.id)
+		victim.stats.diedTo(attacker.id)
 		if s.teamMode() && !s.ctf() {
 			s.match.score[attacker.team-1]++
 		}
@@ -232,6 +237,7 @@ func (s *Server) damage(victim, attacker *Client, dmg int, weapon uint8) {
 			s.match.score[victim.team-1]--
 		}
 	}
+	victim.stats.spree = 0
 	s.dropFlag(victim)
 	s.event([]byte{EvKill, aid, victim.id, weapon})
 	s.dropPizza(victim)
@@ -272,6 +278,7 @@ func (s *Server) fire(c *Client, in Input) {
 		s.nextRocket++
 		s.rockets = append(s.rockets, &Rocket{id: s.nextRocket, owner: c.id, pos: eye, vel: add([3]float64{}, dir, RocketSpeed), mult: s.damageMult(c)})
 		s.event(put3(put3([]byte{EvShot, c.id, w}, eye), eye))
+		c.stats.shots[w]++
 		return
 	}
 
@@ -288,7 +295,9 @@ func (s *Server) fire(c *Client, in Input) {
 		}
 	}
 	s.event(put3(put3([]byte{EvShot, c.id, w}, eye), add(eye, dir, dist)))
+	c.stats.shots[w]++
 	if hit != nil {
+		c.stats.hits[w]++
 		s.damage(hit, c, int(float64(weapons[w].Damage)*s.damageMult(c)), w)
 	}
 }
@@ -296,6 +305,12 @@ func (s *Server) fire(c *Client, in Input) {
 func (s *Server) explode(p [3]float64, ownerID uint8, mult float64) {
 	s.event(put3([]byte{EvBoom}, p))
 	owner := s.byID(ownerID)
+	hitEnemy := false
+	defer func() {
+		if hitEnemy && owner != nil {
+			owner.stats.hits[WRocket]++ // a rocket counts as a hit once, however many it catches
+		}
+	}()
 	for _, c := range s.clients {
 		// distance from the blast to the nearest point of the player's box
 		var near [3]float64
@@ -319,6 +334,8 @@ func (s *Server) explode(p [3]float64, ownerID uint8, mult float64) {
 		}
 		if c == owner {
 			dmg *= 0.5 // rocket jumping hurts, but not much
+		} else if int(dmg) > 0 && !(s.teamMode() && owner != nil && owner.team == c.team) {
+			hitEnemy = true
 		}
 		s.damage(c, owner, int(dmg), WRocket)
 	}

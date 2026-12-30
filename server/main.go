@@ -98,6 +98,7 @@ type Client struct {
 	health, frags, deaths, cool int
 	ammo                        [3]int            // by weapon; the blaster needs none
 	powers                      [NumPowers]uint32 // tick each power-up runs out
+	stats                       matchStats
 	lastShot                    uint32
 	burnCool                    uint32 // tick this player can next be hurt by a burn-in trail
 	trail                       burnTrail
@@ -160,7 +161,8 @@ type Server struct {
 	Password      string // needed to join; empty = open to all
 	MOTD          string // shown to each player as they join
 	closed        bool
-	AFK           int // seconds a player may stand idle before being moved to spectating; 0 = never
+	AFK           int  // seconds a player may stand idle before being moved to spectating; 0 = never
+	LocalAdmins   bool // players on this computer may use /commands (Play Offline)
 	emptySince    time.Time
 	master        *net.UDPAddr
 	bans          map[string]string // fingerprint -> name
@@ -503,7 +505,9 @@ func (s *Server) step() {
 			if playing {
 				in := s.botThink(c)
 				in.Speed = s.speedOf(c)
+				before := c.st.Pos
 				StepAt(&c.st, in, s.m, grav, s.tick)
+				c.stats.moved(before, &c.st)
 				s.fire(c, in)
 				c.view = in
 			}
@@ -520,6 +524,7 @@ func (s *Server) step() {
 				c.queue = c.queue[1:]
 				c.credit--
 				if playing { // during the intermission everyone is frozen
+					before := c.st.Pos
 					in.Speed = s.speedOf(c)
 					// move on the tick the client predicted, so moving platforms are where it
 					// expected even when packets arrive unevenly; within half a second of now
@@ -528,6 +533,7 @@ func (s *Server) step() {
 						t = in.Tick
 					}
 					StepAt(&c.st, in, s.m, grav, t)
+					c.stats.moved(before, &c.st)
 					s.fire(c, in)
 				}
 				c.ack = in.Seq
@@ -607,6 +613,9 @@ func (s *Server) step() {
 	}
 	if s.tick%30 == 0 {
 		s.sendMatch()
+		if s.match.Phase == PhaseOver {
+			s.sendStats() // repeated through the intermission, in case one is lost
+		}
 	}
 }
 
@@ -693,7 +702,15 @@ func (s *Server) Run(stop <-chan struct{}, console <-chan string) {
 	}
 }
 
+// loadMap reads a map file, or a map share code (PHM1:...) given in its place.
 func loadMap(path string) (*Map, error) {
+	if strings.HasPrefix(strings.TrimSpace(path), MapCodePrefix) {
+		text, err := DecodeMapCode(path)
+		if err != nil {
+			return nil, err
+		}
+		return ParseMap(text)
+	}
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -703,7 +720,8 @@ func loadMap(path string) (*Map, error) {
 
 func main() {
 	port := flag.Int("port", 27960, "UDP port")
-	mapPath := flag.String("map", "maps/arena.map", "map to start on")
+	mapPath := flag.String("map", "maps/arena.map", "map to start on: a .map file, or a share code from the map editor (PHM1:...)")
+	shareCode := flag.String("sharecode", "", "print the share code for this map file, then exit")
 	mapList := flag.String("maps", "", "comma-separated map files to rotate through (default: every .map file next to -map)")
 	max := flag.Int("players", 16, "maximum players")
 	pizza := flag.Float64("pizza", 300, "average seconds before the Pizza Box appears, at most once a match (0 = never)")
@@ -722,6 +740,7 @@ func main() {
 	password := flag.String("password", "", "password players need to join (sent without encryption: a door lock, not a safe)")
 	motd := flag.String("motd", "", "message shown to each player as they join")
 	afk := flag.Int("afk", 120, "seconds a player may stand idle before being moved to spectating (0 = never)")
+	localAdmins := flag.Bool("local-admins", false, "players connecting from this computer may use /commands (for private offline games)")
 	config := flag.String("config", "", "read options from this file, one 'option = value' per line (see server.cfg.example); the command line wins")
 	flag.Parse()
 	if *config != "" {
@@ -730,9 +749,20 @@ func main() {
 		}
 	}
 
+	if *shareCode != "" {
+		text, err := os.ReadFile(*shareCode)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if _, err := ParseMap(string(text)); err != nil {
+			log.Fatalf("%s: %v", *shareCode, err)
+		}
+		fmt.Println(EncodeMapCode(string(text)))
+		return
+	}
 	m, err := loadMap(*mapPath)
 	if err != nil {
-		log.Fatalf("%s: %v", *mapPath, err)
+		log.Fatalf("%s: %v", mapLabel(*mapPath), err)
 	}
 	s, err := NewServerAt(*bind, *port, m, *max)
 	if err != nil {
@@ -740,6 +770,8 @@ func main() {
 	}
 	if *mapList != "" {
 		s.maps = strings.Split(*mapList, ",")
+	} else if strings.HasPrefix(*mapPath, MapCodePrefix) {
+		s.maps = []string{*mapPath} // a shared map on its own, unless -maps adds others
 	} else {
 		s.maps, _ = filepath.Glob(filepath.Join(filepath.Dir(*mapPath), "*.map"))
 		sort.Strings(s.maps)
@@ -769,6 +801,7 @@ func main() {
 	s.loadBans()
 	s.startMatch()
 	s.ExitWhenEmpty = *exitEmpty
+	s.LocalAdmins = *localAdmins
 	s.Password, s.MOTD, s.AFK = *password, cleanText([]byte(*motd), 200, ""), max2(*afk, 0)
 	log.Printf("%s on UDP port %d: %s on %q, %d player slots, %d maps in rotation", s.Name, *port, strings.ToUpper(*mode), m.Name, *max, len(s.maps))
 	log.Print("type help for admin commands")

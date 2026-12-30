@@ -856,6 +856,7 @@ func TestChatAndAdmin(t *testing.T) {
 // Every shipped map must load, and bots must be able to play capture the flag on Crossfire.
 func TestMapsAndBotCTF(t *testing.T) {
 	files, _ := filepath.Glob("maps/*.map")
+	files = append(files, "tutorial/tutorial.map")
 	if len(files) < 4 {
 		t.Fatal("expected at least four maps")
 	}

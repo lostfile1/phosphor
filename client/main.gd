@@ -93,6 +93,8 @@ var hud_chat: Label
 var hud_over: Label
 var score_panel: PanelContainer
 var score_grid: GridContainer
+var score_you: Label            # the end screen's line about you: accuracy, nemesis, favourite target
+var match_stats := {}            # id -> what they did this match, sent at the end
 var score_title: Label
 var scores_at := -10.0
 var overlay: CenterContainer
@@ -102,6 +104,8 @@ var settings_btn: Button
 var state := PackedFloat64Array([0, 0, 0, 0, 0, 0, 0])
 var prev_pos := Vector3.ZERO
 var view_fix := Vector3.ZERO  # a server correction, eased out on screen instead of snapping
+const PAD_DEAD := 0.18          # stick dead zone
+var pad_used := -100.0          # when a controller was last touched (seconds); long ago at the start
 var have_state := false
 var yaw := 0.0
 var pitch := 0.0
@@ -148,6 +152,13 @@ var spectating := false
 var offline_pid := -1           # the private server Play Offline started, if any
 var offline_panel: Control
 var offline_retry: Array = []    # how the offline server was started, to try again on another port
+var offline_extra: Array = []    # more server options for this offline game (the tutorial's)
+var tut_on := false              # playing the tutorial
+var tut_step := 0
+var tut_since := 0.0             # when this step began
+var tut_hold := 0.0              # how long a step's condition has held
+var tut_start := Vector3.ZERO
+var hud_tut: Label
 var recorder := Replay.new()
 var replaying := false          # watching a recording instead of playing
 var rp: Dictionary = {}          # the recording: map text, times, packets
@@ -206,6 +217,7 @@ var bot_watch := false
 var watch_time := 0.0
 var bot_walk := false
 var bot_chaos := false
+var test_buttons := -1            # test hook: buttons to hold, in place of the keyboard
 var test_server := ""
 var bad_welcomes := 0
 var perf_on := false             # --perf: time each part of the frame (test output)
@@ -262,6 +274,10 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--bot":
 			bot = true
+		elif arg.begins_with("--tutorial-test="):  # test hook: go through the tutorial
+			_tutorial_test.call_deferred(arg.substr(16))
+		elif arg == "--pad-test":  # test hook: play with simulated controller input
+			_pad_test.call_deferred()
 		elif arg.begins_with("--bigtext-test="):  # test hook: menus and HUD at the largest text size
 			_bigtext_test.call_deferred(arg.substr(15))
 		elif arg.begins_with("--access-test="):  # test hook: pictures with the accessibility options on
@@ -313,6 +329,7 @@ func _ready() -> void:
 		ripples.append([Vector3.ZERO, -100.0, 0.0])
 	_build_world()
 	_build_ui()
+	_pad_menus()
 	_apply_access()
 	get_window().size_changed.connect(_apply_access)
 	if test_server != "":
@@ -448,6 +465,18 @@ func _build_ui() -> void:
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cross.draw.connect(_draw_cross)
 	hud.add_child(cross)
+	hud_tut = _label(hud, 22, Color(1.0, 0.95, 0.6))
+	hud_tut.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE)
+	hud_tut.position.y += 150
+	hud_tut.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud_tut.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var tut_bg := StyleBoxFlat.new()
+	tut_bg.bg_color = Color(0, 0.05, 0.08, 0.75)
+	tut_bg.border_color = Color(0.45, 1.0, 1.0, 0.6)
+	tut_bg.set_border_width_all(1)
+	tut_bg.set_content_margin_all(12)
+	hud_tut.add_theme_stylebox_override("normal", tut_bg)
+	hud_tut.visible = false
 	hud_caption = _label(hud, 22, Color(1, 1, 1))
 	hud_caption.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE)
 	hud_caption.position.y -= 110
@@ -566,6 +595,7 @@ func _build_ui() -> void:
 	score_grid.columns = 4
 	score_grid.add_theme_constant_override("h_separation", 28)
 	sv.add_child(score_grid)
+	score_you = _label(sv, 16, Color(1.0, 0.85, 0.4))
 
 	# the menu scrolls if it does not fit the window (a small window with large text)
 	var menu_scroll := ScrollContainer.new()
@@ -606,6 +636,10 @@ func _build_ui() -> void:
 	go.text = "Connect"
 	go.pressed.connect(_connect_pressed)
 	box.add_child(go)
+	var tut := Button.new()
+	tut.text = "Tutorial"
+	tut.pressed.connect(_start_tutorial)
+	box.add_child(tut)
 	var solo := Button.new()
 	solo.text = "Play offline"
 	solo.pressed.connect(_open_offline)
@@ -718,6 +752,128 @@ func _open_browser() -> void:
 	menu.visible = false
 	overlay.add_child(sb)
 	sb.refresh()
+
+
+func _tutorial_test(path: String) -> void:
+	_start_tutorial()
+	var t0 := _now()
+	while not (mode == PLAYING and have_state) and _now() - t0 < 60.0:
+		await get_tree().process_frame
+	print("tutorial: joined ", map_name, " after ", snappedf(_now() - t0, 0.1), " s; showing step ", tut_step, ": ", hud_tut.text.get_slice("\n", 0))
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	test_buttons = Sim.BTN_FWD  # walk: lesson 1
+	await get_tree().create_timer(2.5).timeout
+	print("tutorial: after walking, on step ", tut_step)
+	test_buttons = Sim.BTN_JUMP  # lesson 2
+	await get_tree().create_timer(1.5).timeout
+	test_buttons = 0
+	print("tutorial: after jumping, on step ", tut_step)
+	print("tutorial: camera at ", cam.global_position, " yaw ", yaw, " pitch ", pitch, ", map pieces ", map_root.get_child_count())
+	get_viewport().get_texture().get_image().save_png(path)
+	# the later lessons' checks, on made-up moments (each restored straight after)
+	var saved := state.duplicate()
+	var check := func(step: int, px: float, py: float, pz: float, vx: float, vy: float, vz: float) -> bool:
+		state[0] = px; state[1] = py + Sim.HALF_H; state[2] = pz; state[3] = vx; state[4] = vy; state[5] = vz
+		var r := _tut_done(step, 0.016)
+		state = saved.duplicate()
+		return r
+	print("tutorial: bunny hop at 14 m/s counts: ", check.call(2, 0, 0, 0, 14, 0, 0), ", at 11 does not: ", not check.call(2, 0, 0, 0, 11, 0, 0))
+	print("tutorial: on the platform counts: ", check.call(4, 0, 4, -48, 0, 0, 0), ", on the floor does not: ", not check.call(4, 0, 0, -48, 0, 0, 0))
+	print("tutorial: on the tall box counts: ", check.call(6, 18, 3.5, -26, 0, 0, 0), ", flying past it does not: ", not check.call(6, 18, 5, -26, 0, 6, 0))
+	tut_step = 6
+	tut_since = _now() - 5.0
+	var before := players.size()
+	state[0] = 18; state[1] = 3.5 + Sim.HALF_H; state[2] = -26; state[3] = 0; state[4] = 0; state[5] = 0
+	_tutorial_update(0.016)
+	await get_tree().create_timer(2.0).timeout
+	print("tutorial: on to step ", tut_step, ", players before %d, after %d (the practice bot arrived: %s)" % [before, players.size(), players.size() > before])
+	print("tutorial: text: ", hud_tut.text.get_slice("\n", 0))
+	get_tree().quit()
+
+
+func _pad_test() -> void:
+	var axis := func(ax: JoyAxis, v: float) -> void:
+		var ev := InputEventJoypadMotion.new()
+		ev.device = 0
+		ev.axis = ax
+		ev.axis_value = v
+		Input.parse_input_event(ev)
+	var button := func(bt: JoyButton, down: bool) -> void:
+		var ev := InputEventJoypadButton.new()
+		ev.device = 0
+		ev.button_index = bt
+		ev.pressed = down
+		Input.parse_input_event(ev)
+	# the menu: a d-pad press picks a button
+	button.call(JOY_BUTTON_DPAD_DOWN, true)
+	for i in 3:  # simulated input arrives with the next frames
+		await get_tree().process_frame
+	button.call(JOY_BUTTON_DPAD_DOWN, false)
+	var f := get_viewport().gui_get_focus_owner()
+	print("pad: menu focus after a d-pad press: ", f.get_class() if f != null else "none")
+	_connect_pressed()
+	while not (mode == PLAYING and have_state):
+		await get_tree().process_frame
+	await get_tree().create_timer(1.0).timeout
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	var p0 := Vector3(state[0], state[1], state[2])
+	axis.call(JOY_AXIS_LEFT_Y, -1.0)
+	await get_tree().create_timer(0.1).timeout
+	print("pad: left stick up gives forward: ", _buttons() & Sim.BTN_FWD != 0, ", right as well: ", _buttons() & Sim.BTN_RIGHT != 0)
+	axis.call(JOY_AXIS_LEFT_X, 0.9)
+	await get_tree().create_timer(0.1).timeout
+	print("pad: up and right gives forward+right: ", _buttons() & (Sim.BTN_FWD | Sim.BTN_RIGHT) == Sim.BTN_FWD | Sim.BTN_RIGHT)
+	await get_tree().create_timer(1.0).timeout
+	axis.call(JOY_AXIS_LEFT_Y, 0.0)
+	axis.call(JOY_AXIS_LEFT_X, 0.0)
+	print("pad: moved %.1f m with the stick" % p0.distance_to(Vector3(state[0], state[1], state[2])))
+	var y0 := yaw
+	axis.call(JOY_AXIS_RIGHT_X, 1.0)
+	await get_tree().create_timer(0.5).timeout
+	axis.call(JOY_AXIS_RIGHT_X, 0.0)
+	print("pad: right stick turned the view %.2f rad in half a second" % absf(angle_difference(y0, yaw)))
+	axis.call(JOY_AXIS_RIGHT_X, 0.1)  # inside the dead zone
+	var y1 := yaw
+	await get_tree().create_timer(0.3).timeout
+	axis.call(JOY_AXIS_RIGHT_X, 0.0)
+	print("pad: a small nudge inside the dead zone does nothing: ", is_equal_approx(y1, yaw))
+	axis.call(JOY_AXIS_TRIGGER_RIGHT, 1.0)
+	button.call(JOY_BUTTON_A, true)
+	await get_tree().create_timer(0.1).timeout
+	print("pad: trigger fires: ", _buttons() & Sim.BTN_FIRE != 0, ", A jumps: ", _buttons() & Sim.BTN_JUMP != 0)
+	axis.call(JOY_AXIS_TRIGGER_RIGHT, 0.0)
+	button.call(JOY_BUTTON_A, false)
+	var switched := [""]
+	var before_step := weapon
+	_weapon_step(1)  # the bumper's own path is covered by the wheel; check the step with no ammo
+	switched[0] = WEAPONS[weapon][0]
+	print("pad: weapon step with only the blaster stays on: ", switched[0], " (was ", WEAPONS[before_step][0], ")")
+	# aim assist: look straight at someone
+	var ids: Array = players.keys()
+	if not ids.is_empty():
+		var target: Node3D = players[ids[0]]["node"]
+		var to := target.position + Vector3(0, 0.3, 0) - cam.global_position
+		yaw = atan2(-to.x, -to.z)
+		pitch = asin(clampf(to.normalized().y, -1, 1))
+		cam.rotation = Vector3(pitch, yaw, 0)
+		await get_tree().process_frame
+		var on := _enemy_near_crosshair()
+		yaw += 1.0
+		cam.rotation = Vector3(pitch, yaw, 0)
+		await get_tree().process_frame
+		print("pad: aim assist sees a player under the crosshair: ", on, ", and not when looking away: ", not _enemy_near_crosshair())
+	button.call(JOY_BUTTON_START, true)
+	await get_tree().process_frame
+	button.call(JOY_BUTTON_START, false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var fo := get_viewport().gui_get_focus_owner()
+	print("pad: Start opens the game menu: ", Input.mouse_mode != Input.MOUSE_MODE_CAPTURED, ", focus on ", (fo as Button).text if fo is Button else "nothing")
+	button.call(JOY_BUTTON_B, true)
+	await get_tree().process_frame
+	button.call(JOY_BUTTON_B, false)
+	print("pad: B goes back to the game: ", Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
+	get_tree().quit()
 
 
 func _bigtext_test(path: String) -> void:
@@ -1005,6 +1161,89 @@ func _replay_seek(t: float) -> void:
 	flash = 0.0
 
 
+# ---------------------------------------------------------------- tutorial
+
+func _start_tutorial() -> void:
+	var server := Offline.find_server()
+	var map_path := "" if server.is_empty() else Offline.tutorial_map(server["dir"])
+	if map_path == "":
+		menu_msg.text = "The tutorial needs the game server and its tutorial map. They come with the downloads;\nfrom the source, install Go (or build server/ as phosphor-server)."
+		return
+	offline_extra = ["-pizza", "0", "-disco", "0", "-fraglimit", "0", "-timelimit", "0", "-name", "Tutorial"]
+	tut_on = true
+	tut_step = 0
+	tut_since = _now()
+	tut_hold = 0.0
+	tut_start = Vector3.INF
+	_start_offline(server, map_path, "ffa", 0, 1)
+
+
+## A key's name for the keyboard, or the controller button, whichever was used last.
+func _tut_keys(keyboard: String, pad: String) -> String:
+	return pad if _now() - pad_used < 30.0 else keyboard
+
+
+## The steps: what to show, and when it is done.
+func _tut_text(step: int) -> String:
+	var k := func(a: String) -> String: return Settings.key_name(a)
+	match step:
+		0: return "WELCOME TO PHOSPHOR\nMove with %s and look around with %s." % [
+			_tut_keys("%s %s %s %s" % [k.call("forward"), k.call("left"), k.call("back"), k.call("right")], "the left stick"),
+			_tut_keys("the mouse", "the right stick")]
+		1: return "Jump with %s." % _tut_keys(k.call("jump"), "A")
+		2: return "BUNNY HOP\nKeep jumping the moment you land, hold %s or %s, and turn the view the same way.\nYou gain speed in the air. Get past 13 metres a second on the open floor (your speed is bottom left)." % [
+			_tut_keys(k.call("left"), "the stick left"), _tut_keys(k.call("right"), "right")]
+		3: return "YOUR GLOW\nSpeed makes you glow and leave a trail, so everyone can see you coming.\nStand still for a few seconds and watch the GLOW bar fade."
+		4: return "JUMP PADS\nRun onto the yellow pad to the north. It throws you up onto the platform."
+		5: return "ROCKETS\nGrab the orange rockets by the tall box to the east (come down the ramp).\nSwitch weapons with %s." % _tut_keys("the mouse wheel or 1 to 4", "the bumpers")
+		6: return "ROCKET JUMP\nGet on top of the tall box: look down at your feet, then jump and fire at the same moment.\nIt costs some health; there is health on top."
+		7: return "ONE LAST THING\nA practice bot has arrived. Find it and frag it."
+		_: return "TUTORIAL COMPLETE\nThat is all of it. Keep practising here, or press %s and Disconnect to leave.\nTip: Play offline gives you a real match against bots." % _tut_keys("Escape", "Start")
+
+
+func _tut_done(step: int, delta: float) -> bool:
+	var pos := Vector3(state[0], state[1] - Sim.HALF_H, state[2])  # feet
+	var vel := Vector3(state[3], state[4], state[5])
+	var flat := Vector2(vel.x, vel.z).length()
+	match step:
+		0:
+			if tut_start == Vector3.INF:
+				tut_start = pos
+			return pos.distance_to(tut_start) > 8.0
+		1: return vel.y > 4.0
+		2: return flat > 13.0 and pos.z > -18.0  # on the open floor: a jump pad's throw does not count
+		3:
+			tut_hold = tut_hold + delta if flat < 0.5 else 0.0
+			return tut_hold > 1.0 and my_glow < 0.15
+		4: return pos.y > 3.5 and pos.z < -43.0
+		5: return ammo[W_ROCKET] > 0
+		6: return pos.y > 3.2 and pos.x > 14.0 and pos.x < 22.0 and pos.z > -30.0 and pos.z < -22.0 and absf(vel.y) < 0.5
+		7: return frags.get(my_id, 0) >= 1
+	return false
+
+
+func _tutorial_update(delta: float) -> void:
+	if not tut_on or spectating or not have_state:
+		hud_tut.visible = false
+		return
+	hud_tut.visible = true
+	hud_tut.text = _tut_text(tut_step)
+	if tut_step >= 8:
+		if _now() - tut_since > 20.0:
+			hud_tut.visible = false  # done: get out of the way
+		return
+	if _now() - tut_since > 0.8 and _tut_done(tut_step, delta):  # a moment to read each step first
+		tut_step += 1
+		tut_since = _now()
+		tut_hold = 0.0
+		sfx.play("power")
+		announcer.say("excellent" if tut_step < 8 else "impressive")
+		if bot:
+			print("tutorial: step ", tut_step - 1, " done")
+		if tut_step == 7:
+			_chat_send("/bots 2")  # you and one practice bot (the offline server lets this computer run commands)
+
+
 func _open_offline() -> void:
 	if offline_panel != null:
 		return
@@ -1022,6 +1261,8 @@ func _open_offline() -> void:
 	panel.closed.connect(close)
 	panel.start.connect(func(map_path: String, game_mode: String, bots: int, skill: int) -> void:
 		close.call()
+		offline_extra = []
+		tut_on = false
 		_start_offline(server, map_path, game_mode, bots, skill))
 	menu.visible = false
 	overlay.add_child(panel)
@@ -1030,7 +1271,7 @@ func _open_offline() -> void:
 func _start_offline(server: Dictionary, map_path: String, game_mode: String, bots: int, skill: int, tries := 0) -> void:
 	_stop_offline()
 	offline_retry = [server, map_path, game_mode, bots, skill, tries]
-	var started := Offline.start(server, map_path, game_mode, bots, skill)
+	var started := Offline.start(server, map_path, game_mode, bots, skill, offline_extra)
 	offline_pid = started[0]
 	if offline_pid <= 0:
 		menu_msg.text = "Could not start the game server"
@@ -1187,6 +1428,9 @@ func _disconnect(msg: String) -> void:
 	udp.close()
 	_stop_offline()
 	recorder.finish()
+	tut_on = false
+	if hud_tut != null:
+		hud_tut.visible = false
 	if replaying:
 		replaying = false
 		spectating = false
@@ -1326,6 +1570,8 @@ func _handle_packet(p: PackedByteArray) -> bool:
 		8:
 			if p.size() >= 14:
 				_on_match(b)
+		10:  # stats for the match that just ended
+			_on_stats(b)
 		9:  # a notice for us alone
 			if p.size() >= 2:
 				_chat_line("SERVER: " + b.get_utf8_string(mini(b.get_u8(), b.get_available_bytes())))
@@ -1914,7 +2160,10 @@ func _recolor(id: int) -> void:
 func _on_match(b: StreamPeerBuffer) -> void:
 	var was := match_phase
 	match_mode = b.get_u8()
+	var was_phase := match_phase
 	match_phase = b.get_u8()
+	if match_phase == 0 and was_phase == 1:
+		match_stats.clear()  # a new match: last one's stats are done
 	match_left = b.get_u16()
 	frag_limit = b.get_u16()
 	cap_limit = b.get_u8()
@@ -1967,12 +2216,39 @@ func _chat_send(text: String) -> void:
 	_chat_close()
 
 
+func _on_stats(b: StreamPeerBuffer) -> void:
+	var n := b.get_u8()
+	match_stats.clear()
+	for i in n:
+		if b.get_available_bytes() < 23:
+			return
+		var id := b.get_u8()
+		var shots := [b.get_u16(), b.get_u16(), b.get_u16()]
+		var hits := [b.get_u16(), b.get_u16(), b.get_u16()]
+		match_stats[id] = {"shots": shots, "hits": hits, "damage": b.get_u16(), "top": b.get_u8(), "spree": b.get_u8(),
+			"distance": b.get_u16(), "nemesis": b.get_u8(), "nemesis_n": b.get_u8(), "victim": b.get_u8(), "victim_n": b.get_u8()}
+
+
+## Hits as a share of shots, as text ("-" if none were fired).
+static func _accuracy(shots: Array, hits: Array, w := -1) -> String:
+	var s := 0
+	var h := 0
+	for k in 3:
+		if w < 0 or w == k:
+			s += int(shots[k])
+			h += int(hits[k])
+	return "-" if s == 0 else "%d%%" % roundi(100.0 * h / s)
+
+
 func _refresh_scores() -> void:
 	for c in score_grid.get_children():
 		score_grid.remove_child(c)
 		c.queue_free()
 	var cyan := Color(0.45, 1.0, 1.0)
-	for head: String in ["PLAYER", "FRAGS", "DEATHS", "PING"]:
+	var with_stats := match_phase == 1 and not match_stats.is_empty()
+	var heads := ["PLAYER", "FRAGS", "DEATHS", "ACCURACY", "DAMAGE", "TOP SPEED", "BEST SPREE"] if with_stats else ["PLAYER", "FRAGS", "DEATHS", "PING"]
+	score_grid.columns = heads.size()
+	for head: String in heads:
 		_label(score_grid, 14, Color(0.4, 0.7, 0.7)).text = head
 	var ids: Array = roster.keys()
 	ids.sort_custom(func(a: int, c: int) -> bool:
@@ -1989,7 +2265,29 @@ func _refresh_scores() -> void:
 		_label(score_grid, 18, color).text = ("> " if id == my_id else "") + str(names.get(id, "?")) + ("  (watching)" if r[0] == 3 else "")
 		_label(score_grid, 18, color).text = str(frags.get(id, r[1]))
 		_label(score_grid, 18, color).text = str(r[2])
-		_label(score_grid, 18, color).text = str(r[3])
+		if with_stats:
+			var st: Dictionary = match_stats.get(id, {})
+			if st.is_empty():
+				for k in 4:
+					_label(score_grid, 18, color).text = "-"
+			else:
+				_label(score_grid, 18, color).text = _accuracy(st["shots"], st["hits"])
+				_label(score_grid, 18, color).text = str(st["damage"])
+				_label(score_grid, 18, color).text = "%d m/s" % st["top"]
+				_label(score_grid, 18, color).text = str(st["spree"])
+		else:
+			_label(score_grid, 18, color).text = str(r[3])
+	score_you.text = ""
+	if with_stats and match_stats.has(my_id):
+		var me: Dictionary = match_stats[my_id]
+		var line := "You:  blaster %s   rockets %s   railgun %s   -   ran %d m" % [
+			_accuracy(me["shots"], me["hits"], 0), _accuracy(me["shots"], me["hits"], 1), _accuracy(me["shots"], me["hits"], 2), me["distance"]]
+		if me["nemesis"] != 255:
+			line += "\nYour nemesis: %s (fragged you %d time%s)" % [names.get(me["nemesis"], "someone who left"), me["nemesis_n"], "" if me["nemesis_n"] == 1 else "s"]
+		if me["victim"] != 255:
+			line += ("   -   " if me["nemesis"] != 255 else "\n") + "Your favourite target: %s (%d time%s)" % [names.get(me["victim"], "someone who left"), me["victim_n"], "" if me["victim_n"] == 1 else "s"]
+		score_you.text = line
+	score_you.visible = score_you.text != ""
 	var modes := ["FREE FOR ALL", "TEAM DEATHMATCH", "CAPTURE THE FLAG"]
 	score_title.text = "%s  -  %s" % [modes[clampi(match_mode, 0, 2)], map_name]
 	if match_mode != 0:
@@ -2058,21 +2356,20 @@ func _unhandled_input(e: InputEvent) -> void:
 			spec_follow = -1 if ids.is_empty() else ids[(ids.find(spec_follow) + 1) % ids.size()]
 		elif e.button_index == MOUSE_BUTTON_RIGHT:
 			spec_follow = -1
+	elif e is InputEventJoypadButton and e.pressed and not chatting:
+		_pad_event(e)
 	elif e is InputEventMouseButton and e.pressed and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		var step := 0
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
-			step = -1
+			_weapon_step(-1)
 		elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			step = 1
-		for k in 3 if step != 0 else 0:  # skip weapons with no ammo
-			weapon = posmod(weapon + step, WEAPONS.size())
-			if weapon == 0 or ammo[weapon] > 0:
-				break
+			_weapon_step(1)
 	elif e is InputEventMouseButton and e.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _buttons() -> int:
+	if test_buttons >= 0:
+		return test_buttons
 	if bot:
 		bot_ticks += 1
 		if bot_use:
@@ -2124,7 +2421,180 @@ func _buttons() -> int:
 	if Settings.down("jump"): b |= Sim.BTN_JUMP
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT): b |= Sim.BTN_FIRE
 	if Settings.down("use"): b |= Sim.BTN_USE
+	return b | _pad_buttons()
+
+
+## Movement and buttons from a controller (any connected one).
+func _pad_buttons() -> int:
+	var b := 0
+	var mv := Vector2(_pad_axis(JOY_AXIS_LEFT_X), _pad_axis(JOY_AXIS_LEFT_Y))
+	if mv.length() > 0.35:  # movement is on or off, as with keys; the stick picks the direction
+		var a := mv.angle()  # 0 is right, PI/2 is down (back)
+		if absf(angle_difference(a, -PI / 2)) < PI * 3 / 8: b |= Sim.BTN_FWD
+		if absf(angle_difference(a, PI / 2)) < PI * 3 / 8: b |= Sim.BTN_BACK
+		if absf(angle_difference(a, 0.0)) < PI * 3 / 8: b |= Sim.BTN_RIGHT
+		if absf(angle_difference(a, PI)) < PI * 3 / 8: b |= Sim.BTN_LEFT
+	if _pad_pressed(JOY_BUTTON_A): b |= Sim.BTN_JUMP
+	if _pad_axis(JOY_AXIS_TRIGGER_RIGHT) > 0.4: b |= Sim.BTN_FIRE
+	if _pad_pressed(JOY_BUTTON_X): b |= Sim.BTN_USE
 	return b
+
+
+func _pad_axis(axis: JoyAxis) -> float:
+	var v := 0.0
+	for d in _pads():
+		var x := Input.get_joy_axis(d, axis)
+		if absf(x) > absf(v):
+			v = x
+	return v
+
+
+func _pad_pressed(button: JoyButton) -> bool:
+	for d in _pads():
+		if Input.is_joy_button_pressed(d, button):
+			return true
+	return false
+
+
+func _pads() -> Array:
+	var p := Input.get_connected_joypads()
+	return p if not p.is_empty() else [0]  # device 0 also carries simulated input (tests)
+
+
+## Looking around with the right stick, with an optional pull towards enemies.
+func _pad_look(delta: float) -> void:
+	var v := Vector2(_pad_axis(JOY_AXIS_RIGHT_X), _pad_axis(JOY_AXIS_RIGHT_Y))
+	var l := v.length()
+	if l < PAD_DEAD:
+		return
+	pad_used = _now()
+	# a curve: small movements aim finely, a full push turns fast
+	v = v / l * pow((minf(l, 1.0) - PAD_DEAD) / (1.0 - PAD_DEAD), 2.0)
+	var rate := 3.4 * Settings.pad_sens
+	if Settings.aim_assist and not spectating and _enemy_near_crosshair():
+		rate *= 0.45  # slows over a target, so it is easier to stay on
+	yaw = wrapf(yaw - v.x * rate * delta, -PI, PI)
+	pitch = clampf(pitch - v.y * rate * 0.7 * delta * (-1.0 if Settings.pad_invert else 1.0), -1.55, 1.55)
+
+
+func _enemy_near_crosshair() -> bool:
+	var eye := cam.global_position
+	var fwd := -cam.global_transform.basis.z
+	var mine: int = roster.get(my_id, [0])[0]
+	for id: int in players:
+		if match_mode != 0 and roster.get(id, [0])[0] == mine:
+			continue
+		var node: Node3D = players[id]["node"]
+		if not node.visible:
+			continue
+		var to := node.position + Vector3(0, 0.3, 0) - eye
+		var d := to.length()
+		if d < 60.0 and d > 0.5 and fwd.angle_to(to) < maxf(0.05, 1.0 / d):  # about a body's width
+			return true
+	return false
+
+
+## Lets controllers move around menus: d-pad or left stick to move, A to press, B to go back.
+static func _pad_menus() -> void:
+	var add := func(action: String, ev: InputEvent) -> void:
+		if not InputMap.action_has_event(action, ev):
+			InputMap.action_add_event(action, ev)
+	for pair: Array in [["ui_accept", JOY_BUTTON_A], ["ui_cancel", JOY_BUTTON_B], ["ui_up", JOY_BUTTON_DPAD_UP],
+			["ui_down", JOY_BUTTON_DPAD_DOWN], ["ui_left", JOY_BUTTON_DPAD_LEFT], ["ui_right", JOY_BUTTON_DPAD_RIGHT]]:
+		var ev := InputEventJoypadButton.new()
+		ev.button_index = pair[1]
+		add.call(pair[0], ev)
+	for pair: Array in [["ui_up", JOY_AXIS_LEFT_Y, -1.0], ["ui_down", JOY_AXIS_LEFT_Y, 1.0], ["ui_left", JOY_AXIS_LEFT_X, -1.0], ["ui_right", JOY_AXIS_LEFT_X, 1.0]]:
+		var ev := InputEventJoypadMotion.new()
+		ev.axis = pair[1]
+		ev.axis_value = pair[2]
+		add.call(pair[0], ev)
+
+
+## The menu or panel a controller is working in, topmost first.
+func _pad_target() -> Control:
+	for p: Control in [settings_panel, replay_panel, offline_panel, browser]:
+		if p != null and is_instance_valid(p) and p.is_visible_in_tree():
+			return p
+	if menu.visible:
+		return menu
+	if mode == PLAYING and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		return hud
+	return null
+
+
+func _input(e: InputEvent) -> void:
+	if not (e is InputEventJoypadButton or (e is InputEventJoypadMotion and absf(e.axis_value) > 0.5)):
+		return
+	var target := _pad_target()
+	if target == null:
+		return
+	if e is InputEventJoypadButton and e.pressed and e.button_index == JOY_BUTTON_B and target != menu and target != hud:
+		target.emit_signal("closed")  # B backs out of a panel
+		get_viewport().set_input_as_handled()
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus == null or not focus.is_visible_in_tree() or not target.is_ancestor_of(focus):
+		var first: Control = null  # the first button, else the first thing that takes focus
+		for c: Node in target.find_children("*", "Control", true, false):
+			var ctl := c as Control
+			if ctl.focus_mode == Control.FOCUS_ALL and ctl.is_visible_in_tree() and not (ctl is ScrollContainer) and not (ctl is TabContainer):
+				if ctl is BaseButton:
+					first = ctl
+					break
+				if first == null:
+					first = ctl
+		if first != null:
+			first.grab_focus()
+			get_viewport().set_input_as_handled()
+
+
+## Weapon switching that skips weapons with no ammo.
+func _weapon_step(step: int) -> void:
+	for k in WEAPONS.size():  # all the way round, so with nothing else it comes back to the blaster
+		weapon = posmod(weapon + step, WEAPONS.size())
+		if weapon == 0 or ammo[weapon] > 0:
+			break
+
+
+## Controller buttons while playing.
+func _pad_event(e: InputEventJoypadButton) -> void:
+	pad_used = _now()
+	if e.button_index == JOY_BUTTON_START:  # the in-game menu, as Escape
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			leave_btn.grab_focus.call_deferred()
+		elif settings_panel == null:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		if e.button_index == JOY_BUTTON_B and settings_panel == null:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED  # back to the game
+		return
+	if match_phase == 1:  # the end screen: the d-pad votes (up, right, down, left = 1 to 4)
+		var vote := [JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_DPAD_DOWN, JOY_BUTTON_DPAD_LEFT].find(e.button_index)
+		if vote >= 0 and vote < ballot.size():
+			udp.put_packet(PackedByteArray([6, vote]))
+		return
+	if spectating:
+		if e.button_index == JOY_BUTTON_A or e.button_index == JOY_BUTTON_RIGHT_SHOULDER:
+			var ids: Array = players.keys()
+			ids.sort()
+			spec_follow = -1 if ids.is_empty() else ids[(ids.find(spec_follow) + 1) % ids.size()]
+		elif e.button_index == JOY_BUTTON_X or e.button_index == JOY_BUTTON_LEFT_SHOULDER:
+			spec_follow = -1
+		elif e.button_index == JOY_BUTTON_DPAD_DOWN:
+			udp.put_packet(PackedByteArray([9, 0]))
+		return
+	match e.button_index:
+		JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_DPAD_RIGHT:
+			_weapon_step(1)
+		JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_DPAD_LEFT:
+			_weapon_step(-1)
+		JOY_BUTTON_Y:
+			udp.put_packet(PackedByteArray([8, randi() % TAUNTS.size()]))
+		JOY_BUTTON_DPAD_DOWN:
+			udp.put_packet(PackedByteArray([9, 1]))
 
 
 func _physics_process(delta: float) -> void:
@@ -2541,7 +3011,7 @@ func _match_update(now: float) -> void:
 	hud_chat.text = lines
 
 	var over := match_phase == 1
-	var show := over or (Settings.down("scores") and not chatting)
+	var show := over or ((Settings.down("scores") or _pad_pressed(JOY_BUTTON_BACK)) and not chatting)
 	if show and now - scores_at > 0.5:
 		scores_at = now
 		_refresh_scores()
@@ -2553,6 +3023,7 @@ func _match_update(now: float) -> void:
 					text += "    press %d for %s   (%d vote%s)\n" % [i + 1, ballot[i][0], ballot[i][1], "" if ballot[i][1] == 1 else "s"]
 			score_title.text = text + "\nNext match in %d\n" % match_left
 	score_panel.visible = show
+	hud_feed.visible = not over  # it would sit on top of the end screen
 	if now - board_at > 0.25:
 		board_at = now
 		var pb := Time.get_ticks_usec()
@@ -2658,6 +3129,8 @@ func _spectate_camera(delta: float) -> void:
 			if Settings.down("right"): move += side
 			if Settings.down("left"): move -= side
 			if Settings.down("jump"): move += Vector3.UP
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:  # and the left stick
+				move += fwd * -_pad_axis(JOY_AXIS_LEFT_Y) + side * _pad_axis(JOY_AXIS_LEFT_X)
 		if move.length() > 0.0:
 			spec_pos += move.normalized() * 14.0 * delta
 		cam.position = spec_pos
@@ -2682,6 +3155,10 @@ func _process_frame(delta: float) -> void:
 		return
 	var now := _now()
 	var cur := Vector3(state[0], state[1], state[2])
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not chatting:
+		_pad_look(delta)
+	if tut_on:
+		_tutorial_update(delta)
 	if spectating:
 		_spectate_camera(delta)
 	else:

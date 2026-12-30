@@ -1,0 +1,38 @@
+# The tutorial: one open room with a station for each lesson. The game's
+# Tutorial button plays it offline and walks you through it; it is kept out of
+# the maps folder so servers do not put it in their rotation.
+#
+#   start (south) -> open floor to run and bunny hop -> jump pad up to the
+#   north platform -> rockets by the tall box -> rocket jump onto it -> a bot
+name Tutorial
+
+box -30 -1 -60  60 1 80
+box -31 0 -61   62 8 1
+box -31 0 20    62 8 1
+box -31 0 -60   1 8 80
+box 30 0 -60    1 8 80
+
+# the platform the jump pad throws you onto, with a ramp back down
+box -6 0 -52    12 4 8
+ramp -2 0 -44   4 4 8  -z
+pad -1 0 -26    2 0.3 2   0 16 -23
+
+# the tall box: only a rocket jump reaches the top
+box 14 0 -30    8 3.5 8
+item rockets 10 0 -18
+item rockets 6 0 -18
+item health 18 3.5 -26
+
+# some cover for the last lesson
+box -18 0 -20   3 2 3
+box -14 0 2     2 1.5 6
+
+board 0 4 19.95 -z 1
+board 0 4 -60 +z 1.2
+
+# every spawn is at the south end, so the lessons always start from there
+spawn 0 0 12
+spawn -8 0 14
+spawn 8 0 14
+spawn -22 0 12
+spawn 22 0 12

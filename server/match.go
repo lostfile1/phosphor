@@ -88,6 +88,7 @@ func (s *Server) startMatch() {
 	}
 	for _, c := range s.clients {
 		c.frags, c.deaths, c.queue, c.ack = 0, 0, nil, c.newest
+		c.stats = matchStats{}
 		c.team = s.pickTeam()
 		s.spawn(c)
 	}
@@ -201,7 +202,17 @@ func (s *Server) changeMap(idx int) bool {
 	return true
 }
 
+// mapLabel: a map's short name for votes and commands: the file name, or for a
+// share code, the map's own name.
 func mapLabel(path string) string {
+	if strings.HasPrefix(path, MapCodePrefix) {
+		if text, err := DecodeMapCode(path); err == nil {
+			if m, err := ParseMap(text); err == nil && m.Name != "" {
+				return strings.ToLower(strings.ReplaceAll(m.Name, " ", "-"))
+			}
+		}
+		return "shared-map"
+	}
 	return strings.TrimSuffix(filepath.Base(path), ".map")
 }
 

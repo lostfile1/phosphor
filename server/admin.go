@@ -29,6 +29,9 @@ func (s *Server) say(from uint8, text string) {
 }
 
 func (s *Server) isAdmin(c *Client) bool {
+	if s.LocalAdmins && c.addr != nil && c.addr.IP.IsLoopback() {
+		return true // a private offline game: the player on this computer runs it
+	}
 	for _, a := range s.admins {
 		a = strings.ToLower(strings.TrimSpace(a))
 		if len(a) >= 8 && strings.HasPrefix(c.fp, a) {

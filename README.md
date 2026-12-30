@@ -64,6 +64,10 @@ The downloads are not signed, so the first time:
   announcer with a few dry remarks
 - Seven maps: Test Arena, Bunker, Canyon, Crossfire, Pipeline, Reactor and Towers
 - Play Offline: one button starts a private match against bots
+- A tutorial that teaches moving, bunny hopping, glow, jump pads and rocket jumps
+- Match stats at the end: accuracy, damage, top speed, best spree, your nemesis
+- Map share codes: a whole map as one line of text to paste to a friend
+- Controller support, with aim assist
 - Replays: matches are recorded and can be watched back from any angle
 - Downloadable builds for Linux, Windows and macOS, and tests that run on every push
 - Accessibility options: flash strength, motion, colour-blind team colours,
@@ -106,6 +110,8 @@ Server options:
     -motd "Hello"          message shown to each player as they join
     -afk 120               seconds idle before a player is moved to spectating; 0 = never
     -config server.cfg     read any of these options from a file
+    -sharecode file.map    print the share code for a map file, then exit
+    -local-admins          players on this computer may use /commands (Play offline uses this)
 
 ## Matches, modes and bots
 
@@ -127,6 +133,21 @@ seconds; clients fetch it automatically.
   and in capture the flag split into attackers, flag hunters and base guards.
   They do not use terminals. Their brain is `server/bots.go`.
 
+## Tutorial
+
+![The tutorial's bunny hop lesson](docs/screenshots/tutorial.png)
+
+**Tutorial** in the menu starts a private game on a training map and walks
+you through eight short lessons, each ticked off when you do it: moving,
+jumping, bunny hopping past 13 m/s, how speed makes you glow (and standing
+still fades you), jump pads, picking up rockets, rocket jumping onto a tall
+box, and fragging a practice bot that arrives for the last one. The
+instructions name your keys, or the controller's buttons if you are using one.
+
+It runs on the same private server as Play offline, so it needs the server
+too. The map is `server/tutorial/tutorial.map`, kept out of the maps folder so
+servers do not put it in their rotation.
+
 ## Play offline
 
 The menu's **Play offline** asks for a map, a mode, how many bots and how good,
@@ -134,6 +155,7 @@ then starts a private server on this computer (listening on 127.0.0.1 only,
 so nobody else can join) and connects to it. Leaving the match stops it; if
 the game is closed abruptly the server notices nobody is there and stops by
 itself 20 seconds later. Maps you made in the editor are on the list too.
+Nobody is moved to watching for standing still in an offline game.
 
 It looks for the server in a `server` folder next to the game (how the
 downloads are laid out), then in `../server` next to the project as a built
@@ -228,6 +250,36 @@ where every key can be changed.
 While watching (F2) you fly with the movement keys; click to ride behind the
 next player, right click to fly free again. Spectators can chat and vote but
 cannot be seen or hit. Up to 8 can watch.
+
+### Controller
+
+Any controller Godot recognises works (Xbox and PlayStation layouts, Steam
+Deck), alongside the keyboard and mouse:
+
+    Left stick        move               Right stick     look
+    A                 jump               Right trigger   fire
+    X                 breach a terminal  Y               taunt
+    Bumpers or d-pad left/right          switch weapon
+    D-pad down        watch / play       Back            scores (hold)
+    Start             the game menu (B goes back to the game)
+    End of a match    d-pad up, right, down, left vote for maps 1 to 4
+    While watching    A or right bumper follows the next player, X flies free
+
+Menus work with the d-pad (or left stick) and A, and B backs out of a panel.
+Settings, Game has the look speed, invert, and **aim assist**, which slows the
+view a little while the crosshair is over an enemy so it is easier to stay on
+target (on by default; it never moves your aim by itself).
+
+## Match stats
+
+![The end of a match, with stats](docs/screenshots/stats.png)
+
+The end-of-match screen adds, for everyone: accuracy, damage dealt, top speed
+and best spree (frags without dying). Under it, for you: accuracy with each
+weapon, how far you ran, your **nemesis** (who fragged you most) and your
+**favourite target** (who you fragged most). A rocket counts as one hit
+however many players it catches; damage counts only what the victim had left.
+Older games that join a newer server simply do not show them.
 
 ## Accessibility
 
@@ -392,6 +444,14 @@ being breached.
 
 Press "Map editor" in the menu.
 
+**Share codes:** in the editor's panel (Esc), **Copy share code** puts the
+whole map on the clipboard as one line of text (about 700 to 1,600
+characters for the shipped maps), starting `PHM1:`. A friend presses **Paste
+share code** in their editor to load it, then Save to keep it (Play offline
+then lists it). Line breaks and spaces that a chat program adds are ignored.
+A server can play a code directly: `phosphor-server -map "PHM1:..."`, and
+`phosphor-server -sharecode maps/bunker.map` prints the code for a map file.
+
 - 1-9 and 0 pick a tool: block, jump pad, spawn, health, rockets, railgun, delete,
   terminal, ramp, teleporter. Q and E step through all tools, which reaches the
   last four: moving platform, flag, scoreboard (aim at a wall and click; it
@@ -496,6 +556,7 @@ license. The export settings are in `client/export_presets.cfg`.
   judged against where the shooter saw the target (lag compensation).
 - `server/power.go`: power-ups.
 - `server/polish.go`: config file, notices, idle players, shutdown.
+- `server/stats.go`: match stats. `server/mapcode.go`: map share codes.
 - `server/match.go`: matches, teams, capture the flag, map rotation and vote.
   `server/bots.go`: bots. `server/admin.go`: chat, commands, bans.
   `server/auth.go`: login. `server/main.go`: networking (UDP, 60 ticks a
@@ -508,7 +569,8 @@ license. The export settings are in `client/export_presets.cfg`.
   the voice, `client/sfx.gd` the sound effects, `client/music.gd` the music,
   `client/vector_font.gd` the scoreboard lettering, `client/settings.gd` and
   `client/panels.gd` the menus (settings, server list, Play offline,
-  replays), `client/offline.gd` Play offline, `client/replay.gd` recordings.
+  replays), `client/offline.gd` Play offline, `client/replay.gd` recordings,
+  `client/mapcode.gd` map share codes.
 - `server/robust_test.go` holds the stress tests: random garbage packets,
   hostile view angles, broken maps, snapshot size, and a 45-minute unattended
   run across all modes and maps.

@@ -50,6 +50,11 @@ class SettingsPanel extends PanelContainer:
 		_slider(box, "Field of view", 70, 130, 1, Settings.fov, func(v: float) -> void: Settings.fov = v)
 		_check(box, "Invert mouse up and down", Settings.invert_y, func(on: bool) -> void: Settings.invert_y = on)
 		_check(box, "Record matches for replays", Settings.record, func(on: bool) -> void: Settings.record = on)
+		UI.label(box, "Controller", 18)
+		_slider(box, "Look speed", 0.2, 4.0, 0.05, Settings.pad_sens, func(v: float) -> void: Settings.pad_sens = v)
+		_check(box, "Invert the right stick up and down", Settings.pad_invert, func(on: bool) -> void: Settings.pad_invert = on)
+		_check(box, "Aim assist: the view slows a little over an enemy", Settings.aim_assist, func(on: bool) -> void: Settings.aim_assist = on)
+		UI.label(box, "Left stick move, right stick look, A jump, right trigger fire, X use,\nbumpers or d-pad left/right switch weapon, Y taunt, d-pad down watch,\nBack scores, Start menu. In menus: d-pad and A, B to go back.", 12, Color(0.4, 0.7, 0.7))
 
 		# --- sound
 		box = page.call("Sound")

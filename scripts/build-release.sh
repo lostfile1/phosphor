@@ -38,6 +38,8 @@ pack() { # os label, folder holding the game
 	mkdir -p "$out/server/maps" "$out/master"
 	cp -R "$2"/. "$out/"
 	cp "$ROOT"/server/maps/*.map "$out/server/maps/"
+	mkdir -p "$out/server/tutorial"
+	cp "$ROOT/server/tutorial/tutorial.map" "$out/server/tutorial/"
 	cp "$ROOT/server/server.cfg.example" "$ROOT/server/phosphor-server.service" "$out/server/"
 	cp "$ROOT/LICENSE" "$ROOT/README.md" "$out/"
 	cat > "$out/HOW-TO-PLAY.txt" <<TXT

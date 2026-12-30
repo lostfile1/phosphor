@@ -4,6 +4,7 @@ extends Node3D
 ## same format the server reads.
 
 const Sim = preload("res://sim.gd")
+const MapCode = preload("res://mapcode.gd")
 const Lines = preload("res://lines.gd")
 const MapDraw = preload("res://map_draw.gd")
 const Settings = preload("res://settings.gd")
@@ -171,6 +172,14 @@ func _build_ui() -> void:
 		b.text = def[0]
 		b.pressed.connect(def[1])
 		row.add_child(b)
+	var share := HBoxContainer.new()
+	share.add_theme_constant_override("separation", 8)
+	box.add_child(share)
+	for def: Array in [["Copy share code", _copy_code], ["Paste share code", _paste_code]]:
+		var b := Button.new()
+		b.text = def[0]
+		b.pressed.connect(def[1])
+		share.add_child(b)
 	_label(box, 14, cyan).text = "Saved maps (click one to load it):"
 	file_list = ItemList.new()
 	file_list.custom_minimum_size = Vector2(0, 150)
@@ -359,6 +368,33 @@ func _load_selected(index: int) -> void:
 	_load_text(f.get_as_text())
 	name_edit.text = map_name
 	panel_msg.text = "Loaded %s." % file_list.get_item_text(index)
+
+
+## Puts this map on the clipboard as one line of text to send to a friend.
+func _copy_code() -> void:
+	map_name = name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else map_name
+	var code := MapCode.encode(to_text())
+	DisplayServer.clipboard_set(code)
+	panel_msg.text = "Share code copied (%d characters). Paste it to a friend: they press Paste share code in their editor.\nA server can play it too:  -map \"%s...\" (the whole code)." % [code.length(), code.substr(0, 16)]
+	if spawns.is_empty():
+		panel_msg.text += "\nThis map has no spawn point yet, so it cannot be played."
+
+
+## Loads a map from a share code on the clipboard.
+func _paste_code() -> void:
+	load_code(DisplayServer.clipboard_get())
+
+
+func load_code(code: String) -> bool:
+	var text := MapCode.decode(code)
+	if text == "":
+		panel_msg.text = "The clipboard does not hold a map share code (they start with %s)." % MapCode.PREFIX
+		return false
+	_change()
+	_load_text(text)
+	name_edit.text = map_name
+	panel_msg.text = "Loaded \"%s\" from the share code. Press Save to keep it; Play offline will then list it." % map_name
+	return true
 
 
 func _new_map() -> void:
@@ -710,6 +746,16 @@ func _process(delta: float) -> void:
 ## Used by "--editor-test=picture.png": builds a few things, checks save and
 ## reload give the same map, and saves a screenshot.
 func self_test(shot: String) -> void:
+	# share codes: this map out and back in, and a code made by the server
+	var before_code := to_text()
+	var code := MapCode.encode(before_code)
+	print("editor: share code %d characters, decodes to the same map: %s, rejects junk: %s" % [code.length(), MapCode.decode(code) == before_code, MapCode.decode("PHM1:junk!") == "" and MapCode.decode("hello") == ""])
+	var server_code := FileAccess.get_file_as_string("/tmp/bunker.code").strip_edges()
+	if server_code != "":
+		var wrapped := server_code.substr(0, 30) + "\n " + server_code.substr(30)
+		print("editor: server's code for Bunker loads: %s (name %s)" % [load_code(wrapped), map_name])
+		FileAccess.open("/tmp/editor.code", FileAccess.WRITE).store_string(MapCode.encode(to_text()))
+		_load_text(before_code)
 	var start := to_text()
 	has_cursor = true
 	tool = T_BOX

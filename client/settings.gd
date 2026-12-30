@@ -34,6 +34,10 @@ static var damage_arrows := true
 static var cross_style := 0     # see CROSS_STYLES
 static var cross_size := 1.0
 static var cross_color := 0     # see CROSS_COLORS
+# controller
+static var pad_sens := 1.0      # look speed with the right stick
+static var pad_invert := false
+static var aim_assist := true   # the view slows a little over an enemy
 const PALETTES := [
 	["Standard (red and blue)", [Color(1.0, 0.22, 0.15), Color(0.3, 0.5, 1.0)]],
 	["Red-green friendly (orange and blue)", [Color(1.0, 0.6, 0.05), Color(0.2, 0.55, 1.0)]],
@@ -72,6 +76,9 @@ static func load_file() -> void:
 	cross_style = clampi(cfg.get_value("access", "crosshair_style", cross_style), 0, CROSS_STYLES.size() - 1)
 	cross_size = clampf(cfg.get_value("access", "crosshair_size", cross_size), 0.5, 3.0)
 	cross_color = clampi(cfg.get_value("access", "crosshair_color", cross_color), 0, CROSS_COLORS.size() - 1)
+	pad_sens = clampf(cfg.get_value("controller", "look_speed", pad_sens), 0.2, 4.0)
+	pad_invert = cfg.get_value("controller", "invert", pad_invert)
+	aim_assist = cfg.get_value("controller", "aim_assist", aim_assist)
 	nick = str(cfg.get_value("player", "nickname", nick))
 	address = str(cfg.get_value("player", "last_server", address))
 	master = str(cfg.get_value("player", "master_server", master))
@@ -101,6 +108,9 @@ static func save_file() -> void:
 	cfg.set_value("access", "crosshair_style", cross_style)
 	cfg.set_value("access", "crosshair_size", cross_size)
 	cfg.set_value("access", "crosshair_color", cross_color)
+	cfg.set_value("controller", "look_speed", pad_sens)
+	cfg.set_value("controller", "invert", pad_invert)
+	cfg.set_value("controller", "aim_assist", aim_assist)
 	cfg.set_value("player", "nickname", nick)
 	cfg.set_value("player", "last_server", address)
 	cfg.set_value("player", "master_server", master)
